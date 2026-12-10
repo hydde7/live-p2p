@@ -65,6 +65,21 @@ export function saveHostDefaults(defaults: HostDefaults): void {
   write(HOST_DEFAULTS_KEY, JSON.stringify(defaults));
 }
 
+const EMOTES_KEY = 'live-p2p.ui.emotes';
+
+export function loadEmotes(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(read(EMOTES_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string').slice(0, 16) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveEmotes(emotes: readonly string[]): void {
+  write(EMOTES_KEY, JSON.stringify(emotes.slice(0, 16)));
+}
+
 export function loadVolume(): number {
   const value = Number(read(STORAGE_KEYS.volume));
   return Number.isFinite(value) && value >= 0 && value <= 1 && read(STORAGE_KEYS.volume) !== null ? value : 1;

@@ -2,25 +2,30 @@ import '../styles/room.css';
 import {
   MEDIA,
   QUALITIES,
+  REACTIONS,
+  REACTION_LIMITS,
   SESSION_TIMING,
   type BannerEvent,
   type CaptureError,
   type MemberView,
   type QualityPreference,
+  type ReactionItem,
   type RoomHandle,
   type RoomSnapshot,
+  type TakeHostResult,
   type Unsubscribe,
 } from '../contracts';
+import { isReactionKind } from '../social/items';
 import { confirmModal } from './dialog';
-import { h, prefersReducedMotion, type Child } from './dom';
+import { h, nextId, prefersReducedMotion, type Child } from './dom';
 import { formatMs } from './format';
 import { helpLink } from './help-link';
 import type { Unmount } from './home';
 import { brand, icon } from './icons';
-import { ROOM_TEXT } from './room-text';
+import { PAGE_TITLE, ROOM_TEXT, roomPageTitle } from './room-text';
 import { copyButton, createChatPanel, createDiagnosticsPanel, createPeoplePanel, describePlayback } from './room-side';
 import { bannerText, blockingAlerts, deriveStatus, hasDiagnostic, normalizeCaptureError, type StatusView } from './status';
-import { loadVolume, saveVolume } from './storage';
+import { loadEmotes, loadVolume, saveEmotes, saveVolume } from './storage';
 import { DIAGNOSTIC_TEXT, HELP_LINK_LABEL, helpAnchorOf } from './text';
 
 type AskReason = 'founded' | 'elected' | 'handoff-offer' | 'capture-ended';
@@ -32,9 +37,20 @@ interface CaptureAsk {
   readonly key: string;
 }
 
-const MAX_FLOATERS = 24;
+const MAX_FLOATERS = 90;
 const BANNER_MS = 6000;
 const RENDER_INTERVAL_MS = 100;
+const QUICK_EMOTES = 8;
+const EMOTE_HOLD_MS = 320;
+/** Below the per-author limit of the room (REACTION_LIMITS.perSecond). */
+const EMOTE_REPEAT_MS = Math.ceil(1000 / (REACTION_LIMITS.perSecond - 2));
+const NOTE_MS = 8000;
+
+const EMOTE_CHOICES: readonly string[] = [...new Set(
+  ('😀 😂 🤣 😊 😍 🥰 😘 😎 🤩 🥳 😏 😴 🤔 🤨 😐 🙄 😬 😮 😱 😭 😢 😡 🤬 🤯 🥶 🥵 🤢 🤮 🤧 🤡 💩 👻 💀 ☠️ 👽 🤖 😈 👀 🫠 🫡 ' +
+    '🤝 👍 👎 👏 🙌 🙏 💪 🤌 🖕 ✌️ 🤙 👋 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 💯 🔥 ✨ ⭐ 🎉 🎊 🏆 🥇 👑 💎 💰 🚀 💣 ⚡ 🌈 ☀️ 🌙 ' +
+    '🍕 🍔 🍿 🍺 🍻 ☕ 🎮 🕹️ ⚽ 🏀 🎵 🎶 🐐 🐔 🐀 🐍 🦆 🐸').split(' ').filter(isReactionKind),
+)];
 
 export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
   let snapshot: RoomSnapshot = room.snapshot();
@@ -51,9 +67,22 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
   let recoverySignature = '';
   let alertsSignature = '';
   let handoffBusyFor: string | null = null;
-  let voice = { enabled: false, muted: true, busy: false, error: null as 'denied' | 'failed' | null };
+  // The room opens with the voice already connected and the microphone closed (see RoomSession.joinVoiceMuted).
+  let voice = {
+    enabled: snapshot.voice?.enabled ?? false, muted: snapshot.voice?.muted ?? true, deafened: snapshot.voice?.deafened ?? false,
+    busy: false, error: null as 'denied' | 'failed' | null, speakers: snapshot.voice?.speakers ?? [] as readonly string[],
+  };
+  let mutedBeforeDeafen = false;
   let leaving = false;
   let reactionTotal = 0;
+  let reserveError: CaptureError | null = null;
+  let takeBusy = false;
+  let takeCooldownUntil = 0;
+  let knownHolder: string | null | undefined;
+  let allowPendingUntil = 0;
+  /** The host shares a window with the system's audio: the room's player would play that sound a second time. */
+  let sharingSystemAudio = false;
+  let mutedBeforeShare: boolean | null = null;
 
   const later = (fn: () => void, ms: number): number => {
     const id = window.setTimeout(() => {
@@ -127,43 +156,134 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
   delayMore.setAttribute('aria-describedby', 'delay-hint');
 
   const reactionCount = h('span', { class: 'reaction-count mono' });
-  const reactionButton = h('button', { type: 'button', class: 'button reaction', title: ROOM_TEXT.reactions.heart, onclick: () => room.sendReaction('heart') },
-    h('span', { 'aria-hidden': 'true', text: '♡' }), ROOM_TEXT.reactions.button, reactionCount);
+  const emoteBar = h('div', { class: 'emote-bar', role: 'group', 'aria-label': ROOM_TEXT.reactions.group, title: ROOM_TEXT.reactions.hint });
+  let quickEmotes = [...new Set([...loadEmotes().filter(isReactionKind), ...REACTIONS])].slice(0, QUICK_EMOTES);
+  let repeatTimer = 0;
+  const stopRepeat = (): void => {
+    // The same handle is first a timeout (the hold) and then an interval (the repetition).
+    clearTimeout(repeatTimer);
+    clearInterval(repeatTimer);
+    repeatTimer = 0;
+  };
+  const rememberEmote = (emoji: string): void => {
+    if (quickEmotes.includes(emoji)) return;
+    quickEmotes = [emoji, ...quickEmotes].slice(0, QUICK_EMOTES);
+    saveEmotes(quickEmotes);
+    renderEmoteBar();
+  };
+  const emoteButton = (emoji: string, fromPanel: boolean): HTMLButtonElement => {
+    const button = h('button', { type: 'button', class: 'emote', 'aria-label': ROOM_TEXT.reactions.send(emoji), text: emoji });
+    // Mouse and touch react on the press and repeat while held. The keyboard arrives as a click with detail 0.
+    button.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      stopRepeat();
+      if (fromPanel) rememberEmote(emoji);
+      room.sendReaction(emoji);
+      repeatTimer = window.setTimeout(() => {
+        repeatTimer = window.setInterval(() => room.sendReaction(emoji), EMOTE_REPEAT_MS);
+      }, EMOTE_HOLD_MS);
+    });
+    for (const type of ['pointerup', 'pointerleave', 'pointercancel', 'blur'] as const) button.addEventListener(type, stopRepeat);
+    button.addEventListener('click', (event) => {
+      if (event.detail !== 0) return;
+      if (fromPanel) rememberEmote(emoji);
+      room.sendReaction(emoji);
+    });
+    button.addEventListener('contextmenu', (event) => event.preventDefault());
+    return button;
+  };
 
-  const voiceButton = h('button', { type: 'button', class: 'button', onclick: () => void toggleVoice() });
-  const muteVoiceButton = h('button', { type: 'button', class: 'button', hidden: true, onclick: () => toggleMute() });
+  const emotePanelId = nextId('emote-panel');
+  const emoteHintId = nextId('emote-hint');
+  const emoteInput = h('input', { type: 'text', class: 'emote-input', maxlength: REACTION_LIMITS.maxLength, autocomplete: 'off', placeholder: '🤮', 'aria-label': ROOM_TEXT.reactions.any, 'aria-describedby': emoteHintId });
+  const emoteError = h('p', { class: 'field-error', role: 'alert' });
+  const emoteForm = h('form', { class: 'emote-any' }, emoteInput, h('button', { type: 'submit', class: 'button button--small', text: ROOM_TEXT.reactions.anySend }));
+  emoteForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const emoji = emoteInput.value.trim();
+    if (!isReactionKind(emoji)) {
+      emoteError.textContent = ROOM_TEXT.reactions.invalid;
+      return;
+    }
+    emoteError.textContent = '';
+    rememberEmote(emoji);
+    // The field keeps the emoji: Enter again sends it again.
+    room.sendReaction(emoji);
+  });
+  const emotePanel = h(
+    'div',
+    { class: 'emote-panel', id: emotePanelId, role: 'group', 'aria-label': ROOM_TEXT.reactions.panel, hidden: true },
+    h('div', { class: 'emote-grid' }, ...EMOTE_CHOICES.map((emoji) => emoteButton(emoji, true))),
+    emoteForm,
+    h('p', { class: 'field-hint', id: emoteHintId, text: ROOM_TEXT.reactions.anyHint }),
+    emoteError,
+  );
+  const emoteMore = h('button', { type: 'button', class: 'icon-button emote-more', 'aria-label': ROOM_TEXT.reactions.more, title: ROOM_TEXT.reactions.more, 'aria-expanded': 'false', 'aria-controls': emotePanelId }, icon('smile', 22));
+  const setEmotePanel = (open: boolean): void => {
+    emotePanel.hidden = !open;
+    emoteMore.setAttribute('aria-expanded', String(open));
+    if (!open) stopRepeat();
+  };
+  emoteMore.addEventListener('click', () => setEmotePanel(emotePanel.hasAttribute('hidden')));
+  function renderEmoteBar(): void {
+    emoteBar.replaceChildren(...quickEmotes.map((emoji) => emoteButton(emoji, false)), emoteMore);
+  }
+  renderEmoteBar();
+  const reactions = h('div', { class: 'dock-reactions' }, emoteBar, reactionCount, emotePanel);
+  const onDocumentPointer = (event: Event): void => {
+    if (!emotePanel.hidden && event.target instanceof Node && !reactions.contains(event.target)) setEmotePanel(false);
+  };
+  const onDocumentKey = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape' || emotePanel.hidden) return;
+    setEmotePanel(false);
+    emoteMore.focus();
+  };
+  document.addEventListener('pointerdown', onDocumentPointer);
+  document.addEventListener('keydown', onDocumentKey);
+
+  const micButton = h('button', { type: 'button', class: 'icon-button voice-toggle', onclick: () => (voice.enabled ? toggleMic() : void connectVoice()) });
+  const deafenButton = h('button', { type: 'button', class: 'icon-button voice-toggle', onclick: () => toggleDeafen() });
+  const voiceTitle = h('span', { class: 'voice-status-title' });
+  const voiceDetail = h('span', { class: 'voice-status-detail mono' });
+  const voiceStatus = h('p', { class: 'voice-status' }, voiceTitle, voiceDetail);
+  const voiceDock = h('div', { class: 'voice-dock', role: 'group', 'aria-label': ROOM_TEXT.voice.group }, micButton, deafenButton, voiceStatus);
   const voiceMessage = h('p', { class: 'control-message', role: 'status' });
-  const reserveButton = h('button', { type: 'button', class: 'button', onclick: () => onReserve() });
+
+  const reserveButton = h('button', { type: 'button', class: 'button', title: ROOM_TEXT.reserve.hint, onclick: () => onReserve() });
+  const armButton = h('button', { type: 'button', class: 'button button--ghost button--small', hidden: true, text: ROOM_TEXT.reserve.arm, onclick: () => onArm() });
+  const takeButton = h('button', { type: 'button', class: 'button button--primary', hidden: true, onclick: () => void onTake() });
+  const allowId = nextId('allow-takeover');
+  const allowToggle = h('input', { type: 'checkbox', id: allowId });
+  allowToggle.addEventListener('change', () => {
+    allowPendingUntil = performance.now() + 1500;
+    room.setAllowTakeover(allowToggle.checked);
+    announce(allowToggle.checked ? ROOM_TEXT.host.allowTakeoverOn : ROOM_TEXT.host.allowTakeoverOff);
+  });
+  const allowLabel = h('label', { class: 'check check--takeover', for: allowId, hidden: true, title: ROOM_TEXT.host.allowTakeoverHint }, allowToggle, h('span', { text: ROOM_TEXT.host.allowTakeover }));
   const reserveNote = h('p', { class: 'control-note' });
+  const audioNote = h('p', { class: 'control-note' });
   const stopButton = h('button', { type: 'button', class: 'button button--danger-outline', hidden: true, onclick: () => void onStop(), text: ROOM_TEXT.host.stop });
   const handoffNote = h('p', { class: 'control-message handoff-note', role: 'status' });
+  const hostActions = h('div', { class: 'host-actions', role: 'group', 'aria-label': ROOM_TEXT.reserve.group }, allowLabel, reserveButton, armButton, takeButton, stopButton);
 
   const controls = h(
     'div',
     { class: 'controls' },
     h(
       'div',
-      { class: 'control-group control-group--video', role: 'group', 'aria-label': ROOM_TEXT.controls.group },
-      muteButton,
-      volumeSlider,
-      fullscreenButton,
-      h('div', { class: 'control-field' }, h('label', { for: 'quality-select', text: ROOM_TEXT.controls.quality }), qualitySelect),
-      h('div', { class: 'control-field' }, h('span', { class: 'control-label', text: ROOM_TEXT.controls.delay }), h('div', { class: 'stepper' }, delayLess, delayValue, delayMore), delayHint),
-    ),
-    h(
-      'div',
-      { class: 'control-row' },
-      reactionButton,
+      { class: 'dock dock--player' },
+      h('div', { class: 'dock-zone', role: 'group', 'aria-label': ROOM_TEXT.controls.volume }, muteButton, volumeSlider),
+      reactions,
       h(
         'div',
-        { class: 'control-group control-group--room', role: 'group', 'aria-label': `${ROOM_TEXT.voice.group} e ${ROOM_TEXT.reserve.group.toLowerCase()}` },
-        voiceButton,
-        muteVoiceButton,
-        reserveButton,
-        stopButton,
+        { class: 'dock-zone dock-zone--end', role: 'group', 'aria-label': ROOM_TEXT.controls.group },
+        h('div', { class: 'control-field' }, h('label', { for: 'quality-select', text: ROOM_TEXT.controls.quality }), qualitySelect),
+        h('div', { class: 'control-field' }, h('span', { class: 'control-label', text: ROOM_TEXT.controls.delay }), h('div', { class: 'stepper' }, delayLess, delayValue, delayMore), delayHint),
+        fullscreenButton,
       ),
     ),
-    h('div', { class: 'control-notes' }, voiceMessage, reserveNote, handoffNote),
+    h('div', { class: 'dock dock--room', role: 'group', 'aria-label': ROOM_TEXT.controls.roomGroup }, voiceDock, hostActions),
+    h('div', { class: 'control-notes' }, voiceMessage, reserveNote, audioNote, handoffNote),
   );
 
   const chat = createChatPanel((text) => room.sendChat(text));
@@ -263,7 +383,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
 
   async function startPlayback(fromClick: boolean): Promise<void> {
     try {
-      if (fromClick) video.muted = false;
+      if (fromClick) video.muted = sharingSystemAudio;
       await video.play();
       playButton.hidden = true;
     } catch {
@@ -312,14 +432,17 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
 
   const floaterPool: HTMLElement[] = [];
   let floatersCreated = 0;
-  function onReaction(): void {
-    reactionCount.textContent = String(++reactionTotal);
-    if (prefersReducedMotion()) return;
+  function onReaction(item: ReactionItem): void {
+    reactionTotal += 1;
+    reactionCount.textContent = String(reactionTotal);
+    reactionCount.title = ROOM_TEXT.reactions.count(reactionTotal);
+    if (prefersReducedMotion() || document.hidden) return;
     let node = floaterPool.pop();
     if (!node) {
+      // A spam of reactions reuses a fixed set of nodes. Past the limit the count still goes up.
       if (floatersCreated >= MAX_FLOATERS) return;
       floatersCreated += 1;
-      const created = h('span', { class: 'floater', text: '♥' });
+      const created = h('span', { class: 'floater' });
       created.addEventListener('animationend', () => {
         created.classList.remove('is-rising');
         created.hidden = true;
@@ -328,7 +451,14 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
       floaterLayer.appendChild(created);
       node = created;
     }
-    node.style.left = `${75 + Math.random() * 15}%`;
+    node.textContent = isReactionKind(item.kind) ? item.kind : REACTIONS[0];
+    const style = node.style;
+    style.left = `${4 + Math.random() * 88}%`;
+    style.fontSize = `${26 + Math.round(Math.random() * 18)}px`;
+    style.setProperty('--rise', `${Math.round(stage.clientHeight * (0.4 + Math.random() * 0.35))}px`);
+    style.setProperty('--drift', `${Math.round((Math.random() - 0.5) * 120)}px`);
+    style.setProperty('--tilt', `${Math.round((Math.random() - 0.5) * 50)}deg`);
+    style.setProperty('--dur', `${1500 + Math.round(Math.random() * 900)}ms`);
     node.hidden = false;
     node.classList.remove('is-rising');
     void node.offsetWidth;
@@ -411,23 +541,58 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
   }
 
   function onReserve(): void {
+    reserveError = null;
     const state = snapshot.self.reserve;
-    if (state === 'ready' || state === 'requesting') {
-      room.stopReserve();
-      return;
-    }
+    if (state === 'ready' || state === 'requesting') room.stopReserve();
+    else room.becomeReserve().catch(() => undefined);
+    renderNow();
+  }
+
+  function onArm(): void {
     // Same rule as onShare: the capture prompt must open inside the click.
     let promise: Promise<void>;
     try {
-      promise = room.becomeReserve();
+      promise = room.armReserve();
     } catch (error) {
       promise = Promise.reject(error);
     }
+    reserveError = null;
     promise.catch((reason: unknown) => {
-      captureError = normalizeCaptureError(reason);
-      announce(ROOM_TEXT.capture.errors[captureError].message);
-      reserveNote.textContent = ROOM_TEXT.capture.errors[captureError].message;
+      reserveError = normalizeCaptureError(reason);
+      announce(ROOM_TEXT.capture.errors[reserveError].message);
+      renderNow();
     });
+  }
+
+  function flashNote(message: string): void {
+    handoffNote.textContent = message;
+    announce(message);
+    later(() => {
+      if (handoffNote.textContent === message) handoffNote.textContent = '';
+    }, NOTE_MS);
+  }
+
+  async function onTake(): Promise<void> {
+    if (takeBusy) return;
+    const holder = snapshot.members.find((member) => member.isHolder);
+    const ok = await confirmModal({
+      title: ROOM_TEXT.host.takeTitle,
+      message: ROOM_TEXT.host.takeMessage(holder?.nick ?? ROOM_TEXT.system.someone),
+      confirm: ROOM_TEXT.host.takeConfirm,
+      cancel: ROOM_TEXT.host.cancel,
+    });
+    if (!ok) return;
+    takeBusy = true;
+    renderNow();
+    let result: TakeHostResult;
+    try {
+      result = await room.takeHost();
+    } catch {
+      result = 'unavailable';
+    }
+    takeBusy = false;
+    flashNote(ROOM_TEXT.host.takeResult[result]);
+    renderNow();
   }
 
   async function onPass(member: MemberView): Promise<void> {
@@ -449,11 +614,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
       message = ROOM_TEXT.host.handoffResult.failed;
     }
     handoffBusyFor = null;
-    handoffNote.textContent = message;
-    announce(message);
-    later(() => {
-      if (handoffNote.textContent === message) handoffNote.textContent = '';
-    }, 8000);
+    flashNote(message);
     renderNow();
   }
 
@@ -478,30 +639,74 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
     if (next !== snapshot.playback.playoutDelayMs) room.setPlayoutDelay(next);
   }
 
-  async function toggleVoice(): Promise<void> {
-    if (voice.busy) return;
-    const next = !voice.enabled;
+  /** Only for who is out of the voice: the microphone was not granted on the way in, or its track ended. */
+  async function connectVoice(): Promise<void> {
+    if (voice.busy || voice.enabled) return;
     voice = { ...voice, busy: true, error: null };
     renderNow();
     try {
-      await room.setVoice(next);
-      voice = { enabled: next, muted: !next, busy: false, error: null };
-      if (next) room.setMuted(false);
-      if (next) voice = { ...voice, muted: false };
+      await room.setVoice(true);
+      // An explicit click on the microphone opens it.
+      voice = { ...voice, enabled: true, muted: false, deafened: false, busy: false, error: null };
     } catch (error) {
       const name = (error as { name?: string; code?: string } | null)?.name;
       const code = (error as { code?: string } | null)?.code;
       voice = { ...voice, busy: false, error: name === 'NotAllowedError' || code === 'mic-permission-denied' || code === 'mic-permission-needed' ? 'denied' : 'failed' };
     }
-    announce(voice.error ? (voice.error === 'denied' ? ROOM_TEXT.voice.denied : ROOM_TEXT.voice.failed) : voice.enabled ? ROOM_TEXT.voice.on : ROOM_TEXT.voice.off);
+    announce(voice.error ? (voice.error === 'denied' ? ROOM_TEXT.voice.denied : ROOM_TEXT.voice.failed) : ROOM_TEXT.voice.on);
     renderNow();
-    voiceButton.focus();
+    micButton.focus();
   }
 
-  function toggleMute(): void {
-    voice = { ...voice, muted: !voice.muted };
-    room.setMuted(voice.muted);
+  function toggleMic(): void {
+    if (!voice.enabled) return;
+    const muted = !voice.muted;
+    // Opening the microphone while deafened also brings the others back, as in Discord.
+    if (!muted && voice.deafened) room.setDeafened(false);
+    room.setMuted(muted);
+    voice = { ...voice, muted, deafened: muted && voice.deafened };
+    announce(muted ? ROOM_TEXT.voice.muted : ROOM_TEXT.voice.on);
     renderNow();
+  }
+
+  function toggleDeafen(): void {
+    if (!voice.enabled) return;
+    const deafened = !voice.deafened;
+    if (deafened) mutedBeforeDeafen = voice.muted;
+    const muted = deafened || mutedBeforeDeafen;
+    room.setDeafened(deafened);
+    room.setMuted(muted);
+    voice = { ...voice, deafened, muted };
+    announce(deafened ? ROOM_TEXT.voice.deafened : muted ? ROOM_TEXT.voice.muted : ROOM_TEXT.voice.on);
+    renderNow();
+  }
+
+  let voiceIcons = '';
+  function renderVoice(): void {
+    const { enabled, deafened, busy, error } = voice;
+    const muted = voice.muted || !enabled;
+    micButton.disabled = busy;
+    deafenButton.disabled = !enabled;
+    const icons = `${muted}|${deafened}`;
+    if (icons !== voiceIcons) {
+      voiceIcons = icons;
+      micButton.replaceChildren(icon(muted ? 'mic-off' : 'mic', 22));
+      deafenButton.replaceChildren(icon(deafened ? 'headphones-off' : 'headphones', 22));
+    }
+    const micLabel = muted ? ROOM_TEXT.voice.unmute : ROOM_TEXT.voice.mute;
+    const deafenLabel = deafened ? ROOM_TEXT.voice.undeafen : ROOM_TEXT.voice.deafen;
+    micButton.setAttribute('aria-label', micLabel);
+    micButton.title = micLabel;
+    micButton.dataset['off'] = String(muted);
+    deafenButton.setAttribute('aria-label', deafenLabel);
+    deafenButton.title = deafenLabel;
+    deafenButton.dataset['off'] = String(deafened);
+    voiceStatus.dataset['state'] = !enabled ? 'off' : deafened ? 'deafened' : muted ? 'muted' : 'on';
+    voiceTitle.textContent = busy ? ROOM_TEXT.voice.connecting : enabled ? ROOM_TEXT.voice.on : ROOM_TEXT.voice.off;
+    const talking = voice.speakers.length;
+    voiceDetail.textContent = !enabled ? ROOM_TEXT.voice.offHint
+      : deafened ? ROOM_TEXT.voice.deafened : muted ? ROOM_TEXT.voice.muted : talking > 0 ? ROOM_TEXT.voice.talking(talking) : ROOM_TEXT.voice.open;
+    voiceMessage.textContent = error === 'denied' ? ROOM_TEXT.voice.denied : error === 'failed' ? ROOM_TEXT.voice.failed : '';
   }
 
   function patchAction(slot: HTMLElement, signature: string, previous: string, build: () => Child[]): string {
@@ -571,6 +776,8 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
 
     roomTitle.textContent = snapshot.room?.name ?? '';
     const livePlaying = snapshot.playback.status === 'live';
+    const pageTitle = snapshot.room?.name ? roomPageTitle(snapshot.room.name, livePlaying) : PAGE_TITLE;
+    if (document.title !== pageTitle) document.title = pageTitle;
     liveTag.textContent = livePlaying ? ROOM_TEXT.bar.live : ROOM_TEXT.bar.offAir;
     liveTag.classList.toggle('tag--idle', !livePlaying);
     hostName.textContent = status.transmitter ? (status.transmitter.isSelf ? `${status.transmitter.nick} (${ROOM_TEXT.bar.you})` : status.transmitter.nick) : '...';
@@ -637,29 +844,54 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
     delayValue.textContent = describePlayback(playback).delay;
     delayLess.disabled = !selfIsHolder || playback.playoutDelayMs <= MEDIA.minPlayoutDelayMs;
     delayMore.disabled = !selfIsHolder || playback.playoutDelayMs >= MEDIA.maxPlayoutDelayMs;
+    // Only the host changes the delay: everyone else just reads the value.
+    delayLess.hidden = delayMore.hidden = !selfIsHolder;
     const delayTitle = selfIsHolder ? '' : ROOM_TEXT.controls.delayHolderOnly;
     delayLess.title = delayTitle;
     delayMore.title = delayTitle;
 
     const canHost = snapshot.self.capabilities.canHost;
     const reserve = snapshot.self.reserve;
-    reserveButton.textContent = reserve === 'ready' ? ROOM_TEXT.reserve.stop : reserve === 'requesting' ? ROOM_TEXT.reserve.requesting : reserve === 'promoted' ? ROOM_TEXT.reserve.promoted : ROOM_TEXT.reserve.become;
+    const isReserve = reserve === 'ready' && !selfIsHolder;
+    const armed = isReserve && snapshot.self.captureLive;
+    if (!isReserve && reserve !== 'requesting') reserveError = null;
+    reserveButton.textContent = isReserve ? ROOM_TEXT.reserve.stop : ROOM_TEXT.reserve.become;
     reserveButton.hidden = !canHost || selfIsHolder;
     reserveButton.disabled = reserve === 'requesting';
-    reserveButton.setAttribute('aria-pressed', String(reserve === 'ready'));
-    if (!canHost) reserveNote.textContent = ROOM_TEXT.reserve.cannot;
-    else if (selfIsHolder && snapshot.self.captureHasAudio === false) reserveNote.textContent = ROOM_TEXT.capture.silent;
-    else if (reserve === 'ready') reserveNote.textContent = ROOM_TEXT.reserve.ready;
-    else if (!captureError || reserve !== 'off') reserveNote.textContent = selfIsHolder ? '' : ROOM_TEXT.reserve.hint;
+    reserveButton.setAttribute('aria-pressed', String(isReserve));
+    armButton.hidden = !isReserve || armed;
     stopButton.hidden = !selfIsHolder || reserve !== 'promoted';
+    reserveNote.textContent = !canHost ? ROOM_TEXT.reserve.cannot
+      : selfIsHolder ? (snapshot.self.captureHasAudio === false ? ROOM_TEXT.capture.silent
+        : snapshot.self.captureSystemAudio ? ROOM_TEXT.capture.systemAudio : '')
+      : reserveError ? ROOM_TEXT.capture.errors[reserveError].message
+      : reserve === 'requesting' ? ROOM_TEXT.reserve.requesting
+      : armed ? ROOM_TEXT.reserve.armed : isReserve ? ROOM_TEXT.reserve.ready : '';
 
-    voiceButton.disabled = voice.busy;
-    voiceButton.textContent = voice.enabled ? ROOM_TEXT.voice.turnOff : ROOM_TEXT.voice.turnOn;
-    voiceButton.setAttribute('aria-pressed', String(voice.enabled));
-    muteVoiceButton.hidden = !voice.enabled;
-    muteVoiceButton.textContent = voice.muted ? ROOM_TEXT.voice.unmute : ROOM_TEXT.voice.mute;
-    muteVoiceButton.setAttribute('aria-pressed', String(voice.muted));
-    voiceMessage.textContent = voice.error === 'denied' ? ROOM_TEXT.voice.denied : voice.error === 'failed' ? ROOM_TEXT.voice.failed : voice.enabled ? (voice.muted ? ROOM_TEXT.voice.muted : ROOM_TEXT.voice.on) : '';
+    // The host already hears a shared window directly: the room's player would repeat that sound late.
+    const systemAudio = selfIsHolder && snapshot.self.captureSystemAudio === true;
+    if (systemAudio !== sharingSystemAudio) {
+      sharingSystemAudio = systemAudio;
+      if (systemAudio) {
+        mutedBeforeShare = video.muted;
+        video.muted = true;
+      } else if (mutedBeforeShare !== null) {
+        video.muted = mutedBeforeShare;
+        mutedBeforeShare = null;
+      }
+    }
+    audioNote.textContent = sharingSystemAudio && video.muted ? ROOM_TEXT.controls.selfMuted : '';
+
+    const allowTakeover = snapshot.room?.allowTakeover ?? false;
+    allowLabel.hidden = !inRoom || !selfIsHolder;
+    if (allowToggle.checked !== allowTakeover && performance.now() >= allowPendingUntil) allowToggle.checked = allowTakeover;
+    const cooling = performance.now() < takeCooldownUntil;
+    takeButton.hidden = !inRoom || !allowTakeover || !canHost || selfIsHolder || !holder;
+    takeButton.disabled = takeBusy || cooling || snapshot.authority?.handoff != null;
+    takeButton.textContent = takeBusy ? ROOM_TEXT.host.taking : ROOM_TEXT.host.take;
+    takeButton.title = cooling ? ROOM_TEXT.host.takeCooldown : '';
+
+    renderVoice();
 
     const handoff = snapshot.authority?.handoff ?? null;
     const handoffBusy = handoffBusyFor !== null || handoff !== null;
@@ -668,7 +900,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
       handoffNote.textContent = ROOM_TEXT.host.passing(target?.nick ?? ROOM_TEXT.system.someone);
     }
 
-    people.update(snapshot, handoffBusy);
+    people.update(snapshot, handoffBusy, voice.speakers);
     diagnostics.update(snapshot);
     const warnings = diagnostics.warningCount();
     const badge = tabBadges.get('diagnostics');
@@ -690,6 +922,16 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
         `${ROOM_TEXT.controls.debugClock} ${text.clock} · buffer ${text.buffer} · desvio ${text.drift} · ${text.rate}`,
       ].join('\n');
     }
+  }
+
+  /** After any change of holder the new one keeps the host for a while (SESSION_TIMING.takeoverCooldownMs). */
+  function noteHolder(next: RoomSnapshot): void {
+    const holder = next.authority?.holder ?? null;
+    if (knownHolder !== undefined && knownHolder !== null && holder !== null && holder !== knownHolder) {
+      takeCooldownUntil = performance.now() + SESSION_TIMING.takeoverCooldownMs;
+      later(renderNow, SESSION_TIMING.takeoverCooldownMs + 50);
+    }
+    if (holder !== null || knownHolder === undefined) knownHolder = holder;
   }
 
   function tickCountdown(): void {
@@ -714,14 +956,15 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
   offs.push(
     room.on('snapshot', (next) => {
       snapshot = next;
+      noteHolder(next);
       updateCaptureAsk(next.captureRequest);
       queueRender();
     }),
     room.on('chat', addChat),
     room.on('system', (item) => chat.addSystem(item)),
     room.on('reaction', onReaction),
-    room.on('voice', ({ enabled, muted }) => {
-      voice = { ...voice, enabled, muted };
+    room.on('voice', ({ enabled, muted, deafened, speakers }) => {
+      voice = { ...voice, enabled, muted, deafened, speakers };
       queueRender();
     }),
     room.on('banner', (event: BannerEvent) => {
@@ -739,6 +982,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
       }
     }),
   );
+  noteHolder(snapshot);
   updateCaptureAsk(snapshot.captureRequest);
   for (const item of room.transcript?.() ?? []) {
     if ('author' in item) addChat(item);
@@ -766,6 +1010,10 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
     timers.clear();
     clearTimeout(renderTimer);
     clearInterval(countdownTimer);
+    stopRepeat();
+    document.removeEventListener('pointerdown', onDocumentPointer);
+    document.removeEventListener('keydown', onDocumentKey);
+    document.title = PAGE_TITLE;
     document.removeEventListener('fullscreenchange', syncFullscreen);
     video.removeEventListener('playing', onMediaState);
     video.removeEventListener('pause', onMediaState);
