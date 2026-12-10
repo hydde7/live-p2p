@@ -1,0 +1,26 @@
+{
+  "name": "live-p2p",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Transmissão de abas e janelas pela rede local ou VPN.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc -p tsconfig.app.json && tsc -p tsconfig.node.json",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview --port 4173 --strictPort"
+  },
+  "dependencies": {
+    "@trystero-p2p/nostr": "0.27.0",
+    "mediabunny": "1.66.5"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

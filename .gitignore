@@ -1,0 +1,17 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Local notes and credentials
+cloudflare.txt
+commit.md
+.env
+.env.*
+
+# Local measurement output
+.lighthouse/
+coverage/
+*.tsbuildinfo
+
+# Local measurement scratch (Lighthouse CI collect)
+.lighthouseci/
