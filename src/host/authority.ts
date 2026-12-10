@@ -93,6 +93,8 @@ export class Authority {
   private outgoing: { offer: Offer; expires: number; finish: (result: HandoffResult) => void } | null = null;
   private incoming: { offer: Offer; expires: number } | null = null;
   private lastOffer = 0;
+  private volunteeredUntil = 0;
+  private takeoverGuardUntil = 0;
   private view: AuthorityView | null = null;
   private noCapableNotified = false;
   private manualNotified = false;
@@ -165,10 +167,12 @@ export class Authority {
   private applyPlaybackSettings(playback: unknown, version: unknown): boolean {
     const current = this.settings;
     if (!current || !record(playback) || !uint(version, this.playbackVersion + 1)) return false;
-    const next = { ...current, playoutDelayMs: playback['playoutDelayMs'], qualities: playback['qualities'] };
+    const allowTakeover = typeof playback['allowTakeover'] === 'boolean' ? playback['allowTakeover'] : current.allowTakeover === true;
+    const next = { ...current, playoutDelayMs: playback['playoutDelayMs'], qualities: playback['qualities'], allowTakeover };
     if (!isSettings(next)) return false;
     this.playbackVersion = version;
-    if (current.playoutDelayMs === next.playoutDelayMs && current.qualities.length === next.qualities.length &&
+    if (current.playoutDelayMs === next.playoutDelayMs && (current.allowTakeover === true) === allowTakeover &&
+      current.qualities.length === next.qualities.length &&
       current.qualities.every((quality, index) => quality === next.qualities[index])) return false;
     this.roomSettings = next;
     this.hooks.emit('settings', next);
@@ -258,9 +262,18 @@ export class Authority {
     this.transport.sendControl('all', { t: 'resign', holder: this.self, epoch, reason, leaving, config });
   }
 
-  volunteer(): void {
-    if (!this.captureReady || !this.canHost(this.self) || !this.holder || this.holder === this.self || this.retired) return;
-    this.transport.sendControl(this.holder, { t: 'volunteer', epoch: this.epoch });
+  volunteer(): boolean {
+    if (!this.canHost(this.self) || !this.holder || this.holder === this.self || this.retired ||
+      this.suspicionAt !== null || this.settings?.allowTakeover !== true || !this.config.members.includes(this.self)) return false;
+    if (!this.transport.sendControl(this.holder, { t: 'volunteer', epoch: this.epoch })) return false;
+    this.volunteeredUntil = this.now() + timing.takeoverTimeoutMs;
+    return true;
+  }
+
+  private receiveVolunteer(from: PeerId, epoch: number): void {
+    if (epoch !== this.epoch || !this.isLeader() || this.settings?.allowTakeover !== true || this.outgoing ||
+      this.transfer || this.now() < this.takeoverGuardUntil || !this.eligibleTarget(from)) return;
+    this.hooks.emit('takeover-request', { epoch: this.epoch, from });
   }
 
   forceTakeover(): void {
@@ -405,6 +418,7 @@ export class Authority {
         }
         break;
       case 'volunteer':
+        this.receiveVolunteer(from, message.epoch);
         break;
       case 'metrics':
         break;
@@ -509,6 +523,7 @@ export class Authority {
       treeVersion: this.hooks.snapshot().tree?.version ?? 0, streaming: this.captureReady,
       ...(settings && this.playbackVersion ? { playback: {
         version: this.playbackVersion, playoutDelayMs: settings.playoutDelayMs, qualities: settings.qualities,
+        allowTakeover: settings.allowTakeover === true,
       } } : {}),
     });
     if (hasQuorum(this.config, votes)) this.renewLease(now);
@@ -836,6 +851,7 @@ export class Authority {
       this.leaseUntil = 0;
       return;
     }
+    if (epoch > 1) this.takeoverGuardUntil = this.now() + timing.takeoverCooldownMs;
     this.transport.sendControl('all', certificate);
     this.emitBecomeHolder(cut);
     this.sendHeartbeat();
@@ -884,6 +900,7 @@ export class Authority {
     this.remoteStreaming = certificate.streaming;
     this.transfer = null;
     this.transferTs = this.lastOffer = 0;
+    this.volunteeredUntil = 0;
     this.incoming = null;
     this.attempt = null;
     this.claims.clear();
@@ -949,7 +966,9 @@ export class Authority {
     if (remaining <= 0) return;
     this.lastOffer = offer.deadline;
     this.incoming = { offer, expires: this.now() + Math.min(timing.handoffAcceptTimeoutMs, remaining) };
-    if (this.captureReady) this.answerHandoff(true);
+    const volunteered = this.now() < this.volunteeredUntil;
+    this.volunteeredUntil = 0;
+    if (this.captureReady || volunteered) this.answerHandoff(true);
     else this.hooks.emit('handoff-offer', { epoch: this.epoch, from, deadline: offer.deadline });
   }
 

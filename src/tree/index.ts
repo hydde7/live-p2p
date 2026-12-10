@@ -62,6 +62,7 @@ class Topology implements TopologyPort {
   private localMetrics: PeerMetrics | null = null;
   private preference: Quality | null = null;
   private captureReady = false;
+  private reserve = false;
   private joinedAt: LocalMs | null = null;
   private lastSampleAt = 0;
   private nextSampleAt = 0;
@@ -146,6 +147,7 @@ class Topology implements TopologyPort {
     this.localMetrics = null;
     this.preference = null;
     this.captureReady = false;
+    this.reserve = false;
     this.dirty = true;
     this.metricsSeq = this.nextTreeAt = this.readRate = this.sentRate = this.missed = this.repaired = this.queueDrops = 0;
     this.peers.clear();
@@ -234,6 +236,13 @@ class Topology implements TopologyPort {
     if (changed) this.sendMetrics();
   }
 
+  setReserve(on: boolean): void {
+    if (this.reserve === on) return;
+    this.reserve = on;
+    // Same reason as above: the succession order must not wait for the next sample.
+    this.sendMetrics();
+  }
+
   setPreferredQuality(quality: Quality): void {
     if (this.preference === quality) return;
     this.preference = quality;
@@ -256,7 +265,7 @@ class Topology implements TopologyPort {
   requestHandoff(to: PeerId): Promise<HandoffResult> { return this.host?.requestHandoff(to) ?? Promise.resolve('not-holder'); }
   answerHandoff(accept: boolean): void { this.host?.answerHandoff(accept); }
   resign(reason: ResignReason, leaving: boolean): void { this.host?.resign(reason, leaving); }
-  volunteer(): void { this.host?.volunteer(); }
+  volunteer(): boolean { return this.host?.volunteer() ?? false; }
   forceTakeover(): void { this.host?.forceTakeover(); }
 
   private reachable(peer: PeerId): boolean {
@@ -344,7 +353,8 @@ class Topology implements TopologyPort {
       rttMs,
       bufferAheadMs: supplied?.bufferAheadMs ?? 0,
       quality: this.preference ?? supplied?.quality ?? host.settings?.qualities[0] ?? '720p',
-      reserveReady: host.hasLocalCapture(),
+      reserveReady: host.hasLocalCapture() || (this.reserve && host.holder !== this.transport.selfId),
+      captureReady: host.hasLocalCapture(),
       missedFragments: Math.max(this.missed, supplied?.missedFragments ?? 0),
       repairedChunks: Math.max(this.repaired, supplied?.repairedChunks ?? 0),
       queueDrops: Math.max(this.queueDrops, supplied?.queueDrops ?? 0),
@@ -373,12 +383,15 @@ class Topology implements TopologyPort {
       : Math.min(2, Math.max(previousHealth, 0) + 1);
     const delayed = health === -2 || (health < 2 && old?.delayed === true);
     this.samples.set(from, { metrics, seq, epoch, health, delayed });
-    if (!old || old.metrics.quality !== metrics.quality || old.metrics.reserveReady !== metrics.reserveReady ||
+    // Declaring oneself a reserve and getting the capture ready both move the member in the succession list.
+    const reserveChanged = !old || old.metrics.reserveReady !== metrics.reserveReady ||
+      (old.metrics.captureReady === true) !== (metrics.captureReady === true);
+    if (reserveChanged || old.metrics.quality !== metrics.quality ||
       old.metrics.uploadBps !== metrics.uploadBps || old.metrics.downloadBps !== metrics.downloadBps ||
       old.delayed !== delayed) this.dirty = true;
     // A viewer that just became a ready reserve moves to the front of the replicated succession list. Do not wait
     // for the next 100 ms tick: a holder that closes in that gap would hand the capture request to someone else.
-    if (old && from !== this.transport.selfId && old.metrics.reserveReady !== metrics.reserveReady) this.rebalanceNow();
+    if (old && from !== this.transport.selfId && reserveChanged) this.rebalanceNow();
     if (!parentFailure || !peerId(parentFailure.peer) || !quality(parentFailure.quality) || parentFailure.peer === host.holder) return;
     const edge = this.distribution?.tree?.trees[parentFailure.quality]?.find(edge => edge.peer === from);
     if (edge?.parent !== parentFailure.peer && edge?.backup !== parentFailure.peer) return;
