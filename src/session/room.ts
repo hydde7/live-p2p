@@ -4,6 +4,7 @@ import {
   type CommonMs, type ControlMessage, type DiagnosticCode, type DiagnosticEntry, type EncoderPort,
   type HandoffResult, type Invite, type LobbyAnnouncement, type LobbyNetwork, type LocalMs, type MemberView,
   type PeerCapabilities, type PeerId, type Quality, type QualityPreference, type ReactionKind, type ResignReason,
+  type TakeHostResult, type VoiceState,
   type RoomEvents, type RoomHandle, type RoomSettings, type RoomSnapshot, type SessionPhase, type SocialModule, type SocialPort, type StreamInit,
   type StreamStatus, type TopologyEvents, type TransportJoinParams, type TransportPeerInfo, type TransportPort, type TreeVersion, type Unsubscribe,
 } from '../contracts';
@@ -68,6 +69,9 @@ export class RoomSession implements RoomHandle {
   private captureInFlight = false;
   private captureAttempt = 0;
   private captureRequest: CaptureRequest | null = null;
+  private reserveIntent = false;
+  private takeover: { readonly finish: (result: TakeHostResult) => void } | null = null;
+  private voiceState: VoiceState | null = null;
   private offerExpires = 0;
   private microphone: MediaStreamTrack | null;
   private encoderRun: EncoderRun | null = null;
@@ -113,6 +117,7 @@ export class RoomSession implements RoomHandle {
       if (!self) throw new RoomOpenError('room-open-failed');
       this.joinedAt = timers.now();
       this.social.start(self, this.inputs.nickname, this.microphone);
+      this.joinVoiceMuted();
       this.topology.start({
         self, nickname: this.inputs.nickname, capabilities: this.inputs.caps,
         founder: this.inputs.settings !== null, settings: this.inputs.settings,
@@ -198,6 +203,7 @@ export class RoomSession implements RoomHandle {
         this.offerExpires = timers.now() + SESSION_TIMING.handoffAcceptTimeoutMs;
         this.askForCapture({ reason: 'handoff-offer', from, deadline });
       }),
+      topology.on('takeover-request', ({ from }) => { void this.passHostTo(from).catch(() => undefined); }),
       topology.on('handoff-cut', cut => {
         this.lastHandoff = cut;
         this.player.scheduleCut(cut.cutTs, { epoch: cut.epoch, streamId: 1 });
@@ -235,7 +241,10 @@ export class RoomSession implements RoomHandle {
       this.social.on('chat', item => this.events.emit('chat', item)),
       this.social.on('reaction', item => this.events.emit('reaction', item)),
       this.social.on('system', item => this.events.emit('system', item)),
-      this.social.on('voice', item => this.events.emit('voice', item)),
+      this.social.on('voice', item => {
+        this.voiceState = item;
+        this.events.emit('voice', item);
+      }),
       timers.every(SESSION_TIMING.metricsIntervalMs, () => this.updateMetrics()),
     );
     this.wirePlayer();
@@ -309,6 +318,12 @@ export class RoomSession implements RoomHandle {
     }
   }
 
+  private joinVoiceMuted(): void {
+    if (this.microphone?.readyState !== 'live') return;
+    void this.social.setVoice(true).catch(() => undefined);
+    this.social.setMuted(true);
+  }
+
   private checkAdmission(): void {
     if (!this.wakeAdmission || !this.settings || !this.authority?.holder) return;
     const { holder } = this.authority;
@@ -344,6 +359,10 @@ export class RoomSession implements RoomHandle {
     const previous = this.authority;
     const former = this.holderSubject;
     this.authority = next;
+    if (next.holder === this.transport.selfId) {
+      this.setReserveIntent(false);
+      this.takeover?.finish('done');
+    }
     const changed = next.epoch !== previous?.epoch || next.holder !== previous.holder;
     if (changed) {
       this.holderSubject = next.holder ? this.subject(next.holder) : null;
@@ -447,7 +466,7 @@ export class RoomSession implements RoomHandle {
       uploadBps: this.capacity.tick(this.authority, now), downloadBps: null,
       ...(network ? { sentBps: network.uploadBps, receivedBps: network.downloadBps } : {}),
       rttMs, bufferAheadMs: this.player.health.bufferAheadMs, quality: this.selectedQuality(),
-      reserveReady: this.capture?.state === 'live', missedFragments: 0, repairedChunks: 0,
+      reserveReady: this.reserveIntent || this.capture?.state === 'live', missedFragments: 0, repairedChunks: 0,
       joinedAt: this.clock.toCommon(this.joinedAt),
     });
     if (this.captureRequest?.reason === 'handoff-offer' && !this.currentOffer()) {
@@ -662,7 +681,7 @@ export class RoomSession implements RoomHandle {
       const edge = edges.find(candidate => candidate.peer === id && candidate.quality === (local ? this.quality : info.metrics?.quality))
         ?? edges.find(candidate => candidate.peer === id);
       const peer = peers.get(id);
-      const reserveReady = !isHolder && (local ? this.capture?.state === 'live' : info.metrics?.reserveReady === true);
+      const reserveReady = !isHolder && (local ? this.reserveIntent || this.capture?.state === 'live' : info.metrics?.reserveReady === true);
       const rank = authority?.succession.indexOf(id) ?? -1;
       return {
         id, nick: (local ? this.inputs.nickname : info.nick) || 'Participante', isSelf: local, isHolder, reserveReady,
@@ -679,21 +698,27 @@ export class RoomSession implements RoomHandle {
     const invite = this.inputs.invite;
     const self = this.transport.selfId || null;
     const capture = this.capture?.state === 'live' ? this.capture : null;
+    const holding = self !== null && self === this.authority?.holder;
+    const captureSettings = capture?.settings;
     return {
       phase: this.phase,
       room: settings ? {
         name: settings.roomName, code: invite.code, hasPassword: settings.hasPassword, listed: settings.listed,
-        inviteLink: formatInviteLink(location.origin, invite),
+        inviteLink: formatInviteLink(location.origin, invite), allowTakeover: settings.allowTakeover === true,
       } : null,
       self: { id: self, nick: this.inputs.nickname, capabilities: this.inputs.caps,
-        reserve: capture ? self === this.authority?.holder ? 'promoted' : 'ready' : this.captureInFlight ? 'requesting' : 'off',
-        ...(capture ? { captureHasAudio: capture.settings.hasAudio } : {}) },
+        reserve: capture ? holding ? 'promoted' : 'ready' : this.captureInFlight ? 'requesting'
+          : this.reserveIntent && !holding ? 'ready' : 'off',
+        captureLive: capture !== null,
+        ...(captureSettings ? { captureHasAudio: captureSettings.hasAudio,
+          captureSystemAudio: captureSettings.hasAudio && captureSettings.systemAudio === true } : {}) },
       authority: this.authority, members: this.members(),
       playback: { status: this.streamStatus(), health: this.player.health, quality: this.quality, preference: this.preference,
         qualities: settings?.qualities ?? QUALITIES,
         playoutDelayMs: settings?.playoutDelayMs ?? MEDIA.playoutDelayMs,
         clockErrorBoundMs: this.clock.ready ? this.clock.errorBoundMs : null },
       captureRequest: this.captureRequest?.reason === 'handoff-offer' ? this.currentOffer() : this.captureRequest,
+      voice: this.voiceState,
       diagnostics: [...this.diagnostics],
     };
   }
@@ -738,11 +763,48 @@ export class RoomSession implements RoomHandle {
   }
 
   shareTab(): Promise<void> { return this.requestCapture(false); }
-  becomeReserve(): Promise<void> { return this.requestCapture(true); }
+  private setReserveIntent(on: boolean): void {
+    if (this.reserveIntent === on) return;
+    this.reserveIntent = on;
+    this.topology.setReserve(on);
+    this.publish();
+  }
+  becomeReserve(): Promise<void> {
+    if (!this.inputs.caps.canHost) return Promise.reject('unsupported');
+    if (this.phase !== 'in-room' || this.authority?.holder === this.transport.selfId) return Promise.reject('cancelled');
+    this.setReserveIntent(true);
+    return Promise.resolve();
+  }
+  armReserve(): Promise<void> {
+    return this.requestCapture(true).then(() => {
+      if (this.authority?.holder !== this.transport.selfId) this.setReserveIntent(true);
+    });
+  }
   stopReserve(): void {
     if (this.authority?.holder === this.transport.selfId) return;
+    this.setReserveIntent(false);
     this.captureAttempt++;
     this.releaseCapture();
+  }
+  takeHost(): Promise<TakeHostResult> {
+    const holder = this.authority?.holder;
+    if (this.phase !== 'in-room' || this.takeover || !this.inputs.caps.canHost || !this.settings?.allowTakeover ||
+        !holder || holder === this.transport.selfId || !this.topology.volunteer()) return Promise.resolve('unavailable');
+    return new Promise(resolve => {
+      const timeout = timers.setTimeout(() => pending.finish('timeout'), SESSION_TIMING.takeoverTimeoutMs);
+      const pending = { finish: (result: TakeHostResult): void => {
+        if (this.takeover !== pending) return;
+        this.takeover = null;
+        timers.clearTimeout(timeout);
+        resolve(result);
+      } };
+      this.takeover = pending;
+    });
+  }
+  setAllowTakeover(allow: boolean): void {
+    if (!this.settings || this.authority?.holder !== this.transport.selfId) return;
+    this.topology.setPlaybackSettings({ qualities: this.settings.qualities, playoutDelayMs: this.settings.playoutDelayMs,
+      allowTakeover: allow });
   }
   async passHostTo(peer: PeerId): Promise<HandoffResult> {
     const capture = this.capture;
@@ -778,13 +840,14 @@ export class RoomSession implements RoomHandle {
   }
   setPlayoutDelay(ms: number): void {
     if (!this.settings || !Number.isFinite(ms)) return;
-    this.topology.setPlaybackSettings({ qualities: this.settings.qualities,
+    this.topology.setPlaybackSettings({ qualities: this.settings.qualities, allowTakeover: this.settings.allowTakeover === true,
       playoutDelayMs: Math.max(MEDIA.minPlayoutDelayMs, Math.min(MEDIA.maxPlayoutDelayMs, ms)) });
   }
   sendChat(text: string): void { this.social.sendChat(text); }
   sendReaction(kind: ReactionKind): void { this.social.sendReaction(kind); }
   setVoice(enabled: boolean): Promise<void> { return this.social.setVoice(enabled); }
   setMuted(muted: boolean): void { this.social.setMuted(muted); }
+  setDeafened(deafened: boolean): void { this.social.setDeafened(deafened); }
   transcript(): ReturnType<SocialPort['transcript']> { return this.social.transcript(); }
   async forceTakeover(): Promise<void> { this.topology.forceTakeover(); }
   leave(): Promise<void> { return this.close('left', null); }
@@ -793,6 +856,7 @@ export class RoomSession implements RoomHandle {
     if (this.closePromise) return this.closePromise;
     this.phase = reason === 'failed' ? 'failed' : 'leaving';
     this.lifetime.abort(diagnostic ? new RoomOpenError(diagnostic) : undefined);
+    this.takeover?.finish('unavailable');
     this.topology.resign(resign, true);
     for (const off of this.subscriptions.splice(0)) off();
     for (const off of this.playerOffs.splice(0)) off();
