@@ -11,7 +11,10 @@ interface CaptureControllerLike {
 /** getDisplayMedia options of the Screen Capture spec that TypeScript's DOM lib does not declare yet. */
 export interface TabDisplayMediaOptions {
   readonly video: MediaTrackConstraints & { readonly displaySurface?: ConstrainDOMString };
-  readonly audio: (MediaTrackConstraints & { readonly suppressLocalAudioPlayback?: ConstrainBoolean }) | false;
+  readonly audio: (MediaTrackConstraints & {
+    readonly suppressLocalAudioPlayback?: ConstrainBoolean;
+    readonly restrictOwnAudio?: ConstrainBoolean;
+  }) | false;
   readonly selfBrowserSurface?: IncludeExclude;
   readonly surfaceSwitching?: IncludeExclude;
   readonly systemAudio?: IncludeExclude;
@@ -86,13 +89,13 @@ export function browserCaptureEnvironment(): CaptureEnvironment {
   };
 }
 
-/** Without MediaStreamTrackProcessor the audio track could not be read, so it is not requested. */
 export function displayMediaOptions(controller: CaptureControllerLike | null, withAudio = true): TabDisplayMediaOptions {
   const { width, height, maxFps } = QUALITY_PROFILES['1080p'];
   return {
     video: { width: { max: width }, height: { max: height }, frameRate: { max: maxFps } },
     audio: withAudio && {
       suppressLocalAudioPlayback: true,
+      restrictOwnAudio: true,
       echoCancellation: false,
       noiseSuppression: false,
       autoGainControl: false,
@@ -101,7 +104,7 @@ export function displayMediaOptions(controller: CaptureControllerLike | null, wi
     selfBrowserSurface: 'exclude',
     surfaceSwitching: 'include',
     systemAudio: 'exclude',
-    windowAudio: 'window',
+    windowAudio: 'system',
     monitorTypeSurfaces: 'exclude',
     ...(controller ? { controller } : {}),
   };
@@ -226,6 +229,7 @@ class TabCaptureHandle implements TabCapture {
       frameRate: video.frameRate ?? 0,
       hasAudio,
       audioChannels: hasAudio ? this.audio?.getSettings().channelCount ?? MEDIA.audioChannels : 0,
+      systemAudio: hasAudio && this.displaySurface !== 'browser',
     };
   }
 

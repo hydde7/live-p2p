@@ -2,12 +2,14 @@ import type { PeerId } from '../contracts';
 
 export interface VoiceOutput {
   setStream(peer: PeerId, stream: MediaStream | null): void;
+  setMuted(muted: boolean): void;
   close(): void;
 }
 
 /** Keep remote audio out of the video player (voice follows the live conversation). */
 export function createVoiceOutput(): VoiceOutput {
   const outputs = new Map<PeerId, { readonly audio: HTMLAudioElement; blocked: boolean }>();
+  let silenced = false;
 
   const play = (output: { readonly audio: HTMLAudioElement; blocked: boolean }): void => {
     output.blocked = false;
@@ -37,9 +39,14 @@ export function createVoiceOutput(): VoiceOutput {
       if (!stream) return;
       const audio = new Audio();
       audio.srcObject = stream;
+      audio.muted = silenced;
       const output = { audio, blocked: false };
       outputs.set(peer, output);
       play(output);
+    },
+    setMuted(muted) {
+      silenced = muted;
+      for (const output of outputs.values()) output.audio.muted = muted;
     },
     close() {
       document.removeEventListener('click', retry, true);

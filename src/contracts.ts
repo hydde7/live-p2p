@@ -26,7 +26,7 @@ export interface Emitter<Events extends object> {
 }
 
 export const APP_ID = 'live-p2p';
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export const TRYSTERO = {
   package: '@trystero-p2p/nostr',
@@ -114,6 +114,10 @@ export const SESSION_TIMING = {
   claimTimeoutMs: 1000,
   handoffLeadMs: 2000,
   handoffAcceptTimeoutMs: 15_000,
+  /** A new holder ignores takeover requests for this long, so two people cannot bounce the host back and forth. */
+  takeoverCooldownMs: 20_000,
+  /** How long a member waits for the holder to answer a takeover request. */
+  takeoverTimeoutMs: 8000,
   memberEvictMs: 10_000,
   manualRecoveryAfterMs: 10_000,
   metricsIntervalMs: 2000,
@@ -433,9 +437,11 @@ export interface RoomSettings {
   readonly qualities: readonly Quality[];
   readonly playoutDelayMs: number;
   readonly timelineAnchor: CommonMs;
+  /** The holder lets any member that can host take the host over (an automatically accepted handoff). */
+  readonly allowTakeover?: boolean;
 }
 
-export type PlaybackSettings = Pick<RoomSettings, 'qualities' | 'playoutDelayMs'>;
+export type PlaybackSettings = Pick<RoomSettings, 'qualities' | 'playoutDelayMs' | 'allowTakeover'>;
 
 export interface LobbyNetwork {
   readonly name: string;
@@ -619,6 +625,8 @@ export interface CaptureSettings {
   readonly frameRate: number;
   readonly hasAudio: boolean;
   readonly audioChannels: number;
+  /** The audio is the whole system's output (window capture in Chromium), not only the shared surface's. */
+  readonly systemAudio?: boolean;
 }
 
 export type CaptureState = 'live' | 'ended';
@@ -797,7 +805,10 @@ export interface PeerMetrics {
   readonly rttMs: Readonly<Record<string, number>>;
   readonly bufferAheadMs: number;
   readonly quality: Quality;
+  /** Declared reserve, with or without a capture: ahead of ordinary members in the succession. */
   readonly reserveReady: boolean;
+  /** Holds a live capture: takes over without a click, so it goes ahead of reserves that only declared themselves. */
+  readonly captureReady?: boolean;
   readonly missedFragments: number;
   readonly repairedChunks: number;
   readonly queueDrops?: number;
@@ -840,6 +851,8 @@ export interface TopologyEvents {
   'resume-transmission': { readonly epoch: Epoch };
   'handoff-offer': { readonly epoch: Epoch; readonly from: PeerId; readonly deadline: CommonMs };
   'handoff-cut': { readonly epoch: Epoch; readonly from: PeerId; readonly to: PeerId; readonly cutTs: CommonMs };
+  /** Holder only: an eligible member asked for the host and the room allows it. Answer with requestHandoff(from). */
+  'takeover-request': { readonly epoch: Epoch; readonly from: PeerId };
   'stream-init': StreamInit;
   /** Call holdUntil(player.appendFragment(meta, bytes)) synchronously to extend the loan. */
   fragment: { readonly meta: FragmentMeta; readonly bytes: LentBytes; readonly holdUntil: (done: Promise<unknown>) => void };
@@ -874,6 +887,8 @@ export interface TopologyPort extends Emitter<TopologyEvents> {
   publishFragment(fragment: EncodedFragment): void;
   setLocalMetrics(metrics: PeerMetrics): void;
   setCaptureReady(ready: boolean): void;
+  /** Declares this member a reserve (first in the succession) with or without a live capture. */
+  setReserve(on: boolean): void;
   setPreferredQuality(quality: Quality): void;
   setPlaybackSettings(settings: PlaybackSettings): void;
   memberInfo(peer: PeerId): TopologyMemberInfo;
@@ -881,14 +896,22 @@ export interface TopologyPort extends Emitter<TopologyEvents> {
   requestHandoff(to: PeerId): Promise<HandoffResult>;
   answerHandoff(accept: boolean): void;
   resign(reason: ResignReason, leaving: boolean): void;
-  volunteer(): void;
+  /** Asks the holder for the host. False when the room does not allow it or the request could not be sent. */
+  volunteer(): boolean;
   /** Unsafe if the missing members are alive elsewhere. */
   forceTakeover(): void;
   authority(): AuthorityView;
 }
 
-export const REACTIONS = ['clap', 'laugh', 'wow', 'heart', 'fire', 'trophy'] as const;
-export type ReactionKind = (typeof REACTIONS)[number];
+/** Default quick reactions. Any single emoji is a valid reaction (see isReactionKind). */
+export const REACTIONS = ['❤️', '😂', '🤮', '🔥', '👏', '😮', '💀', '😭'] as const;
+/** One emoji (a single grapheme cluster, at most REACTION_LIMITS.maxLength UTF-16 units). */
+export type ReactionKind = string;
+export const REACTION_LIMITS = {
+  maxLength: 32,
+  /** Sustained rate one author may send; the burst allowance is twice this. */
+  perSecond: 12,
+} as const;
 
 export interface ChatItem {
   readonly id: string;
@@ -918,6 +941,8 @@ export interface SystemItem {
 export interface VoiceState {
   readonly enabled: boolean;
   readonly muted: boolean;
+  /** The local user silenced the incoming voice of everyone else. */
+  readonly deafened: boolean;
   readonly speakers: readonly PeerId[];
   readonly permission: 'granted' | 'denied' | 'prompt';
 }
@@ -940,6 +965,7 @@ export interface SocialPort extends Emitter<SocialEvents> {
   resync(): void;
   setVoice(enabled: boolean): Promise<void>;
   setMuted(muted: boolean): void;
+  setDeafened(deafened: boolean): void;
   history(): readonly ChatItem[];
   transcript(): readonly (ChatItem | SystemItem)[];
 }
@@ -1135,6 +1161,7 @@ export type SessionPhase =
 
 export type StreamStatus = 'no-stream' | 'starting' | 'live' | 'switching' | 'suspended';
 export type ReserveState = 'off' | 'requesting' | 'ready' | 'promoted';
+export type TakeHostResult = 'done' | 'unavailable' | 'timeout';
 
 export interface MemberView {
   readonly id: PeerId;
@@ -1169,18 +1196,24 @@ export interface RoomSnapshot {
     readonly hasPassword: boolean;
     readonly listed: boolean;
     readonly inviteLink: string;
+    readonly allowTakeover: boolean;
   } | null;
   readonly self: {
     readonly id: PeerId | null;
     readonly nick: string;
     readonly capabilities: PeerCapabilities;
     readonly reserve: ReserveState;
+    /** A capture is live on this page (transmitting as holder, or kept ready as a reserve). */
+    readonly captureLive: boolean;
     readonly captureHasAudio?: boolean;
+    readonly captureSystemAudio?: boolean;
   };
   readonly authority: AuthorityView | null;
   readonly members: readonly MemberView[];
   readonly playback: PlaybackView;
   readonly captureRequest?: RoomEvents['capture-request'] | null;
+  /** Last voice state. A view that mounts after the room opened missed the events that led to it. */
+  readonly voice?: VoiceState | null;
   readonly diagnostics: readonly DiagnosticEntry[];
 }
 
@@ -1209,8 +1242,15 @@ export interface RoomHandle extends Emitter<RoomEvents> {
   attachVideo(video: HTMLVideoElement): void;
   /** Must be called inside a click. */
   shareTab(): Promise<void>;
+  /** Joins the front of the succession. No capture is needed. */
   becomeReserve(): Promise<void>;
+  /** Optional: a reserve keeps a capture ready to take over without a click. Must be called inside a click. */
+  armReserve(): Promise<void>;
   stopReserve(): void;
+  /** Asks the holder for the host when the room allows it. */
+  takeHost(): Promise<TakeHostResult>;
+  /** Holder only. */
+  setAllowTakeover(allow: boolean): void;
   passHostTo(peer: PeerId): Promise<HandoffResult>;
   acceptHost?(): void;
   declineHost(): void;
@@ -1221,6 +1261,7 @@ export interface RoomHandle extends Emitter<RoomEvents> {
   sendReaction(kind: ReactionKind): void;
   setVoice(enabled: boolean): Promise<void>;
   setMuted(muted: boolean): void;
+  setDeafened(deafened: boolean): void;
   transcript?(): ReturnType<SocialPort['transcript']>;
   forceTakeover(): Promise<void>;
   leave(): Promise<void>;

@@ -51,7 +51,8 @@ export function isSettings(value: unknown): value is RoomSettings {
     Array.isArray(qualities) && qualities.length > 0 && qualities.length <= QUALITIES.length &&
     qualities.every(quality) && new Set(qualities).size === qualities.length &&
     numberIn(value['playoutDelayMs'], MEDIA.minPlayoutDelayMs, MEDIA.maxPlayoutDelayMs) &&
-    numberIn(value['timelineAnchor'], 1);
+    numberIn(value['timelineAnchor'], 1) &&
+    (value['allowTakeover'] === undefined || typeof value['allowTakeover'] === 'boolean');
 }
 
 export function isCapabilities(value: unknown): value is PeerCapabilities {
@@ -71,7 +72,8 @@ export function isMetrics(value: unknown): value is PeerMetrics {
     (value['receivedBps'] === undefined || numberIn(value['receivedBps'], 0)) &&
     rtts.length <= ROOM_LIMITS.maxPeers && rtts.every(([id, rtt]) => peerId(id) && numberIn(rtt, 0)) &&
     numberIn(value['bufferAheadMs'], 0) && quality(value['quality']) &&
-    typeof value['reserveReady'] === 'boolean' && uint(value['missedFragments']) &&
+    typeof value['reserveReady'] === 'boolean' &&
+    (value['captureReady'] === undefined || typeof value['captureReady'] === 'boolean') && uint(value['missedFragments']) &&
     uint(value['repairedChunks']) && (value['queueDrops'] === undefined || uint(value['queueDrops'])) &&
     numberIn(value['joinedAt'], 1);
 }

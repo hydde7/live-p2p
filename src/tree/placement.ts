@@ -41,16 +41,22 @@ function rtt(metrics: PeerMetrics | null | undefined, to: PeerId): number {
   return metrics && Object.hasOwn(metrics.rttMs, to) ? metrics.rttMs[to] ?? Infinity : Infinity;
 }
 
+/** 2: reserve with a live capture (takes over without a click). 1: declared reserve. 0: everyone else. */
+function reserveTier(viewer: Viewer): number {
+  return viewer.metrics?.captureReady === true ? 2 : viewer.metrics?.reserveReady === true ? 1 : 0;
+}
+
 function compareMetric(a: Viewer, b: Viewer, holder: PeerId): number {
   return (b.metrics?.uploadBps ?? 0) - (a.metrics?.uploadBps ?? 0) ||
-    Number(b.metrics?.reserveReady ?? false) - Number(a.metrics?.reserveReady ?? false) ||
+    reserveTier(b) - reserveTier(a) ||
     (a.metrics?.joinedAt ?? Infinity) - (b.metrics?.joinedAt ?? Infinity) ||
     rtt(a.metrics, holder) - rtt(b.metrics, holder) || comparePeers(a.id, b.id);
 }
 
 export function rankSuccessors(viewers: readonly Viewer[]): PeerId[] {
+  // A reserve that would need a click must never sit ahead of one that takes over transmitting at once.
   return [...viewers].sort((a, b) =>
-    Number(b.metrics?.reserveReady ?? false) - Number(a.metrics?.reserveReady ?? false) ||
+    reserveTier(b) - reserveTier(a) ||
     (b.metrics?.uploadBps ?? 0) - (a.metrics?.uploadBps ?? 0) ||
     Number(a.delayed) - Number(b.delayed) ||
     (a.metrics?.missedFragments ?? 0) - (b.metrics?.missedFragments ?? 0) ||

@@ -172,7 +172,7 @@ export interface PeopleHandlers {
 
 export interface PeoplePanel {
   readonly element: HTMLElement;
-  update(snapshot: RoomSnapshot, busyHandoff: boolean): void;
+  update(snapshot: RoomSnapshot, busyHandoff: boolean, speakers?: readonly string[]): void;
 }
 
 export function createPeoplePanel(handlers: PeopleHandlers): PeoplePanel {
@@ -220,7 +220,7 @@ export function createPeoplePanel(handlers: PeopleHandlers): PeoplePanel {
 
   return {
     element,
-    update(snapshot, busyHandoff) {
+    update(snapshot, busyHandoff, speakers = []) {
       const room = snapshot.room;
       if (room && (room.inviteLink !== inviteLink || room.code !== inviteCode)) {
         inviteLink = room.inviteLink;
@@ -259,6 +259,7 @@ export function createPeoplePanel(handlers: PeopleHandlers): PeoplePanel {
           if (member.successionRank !== null) bits.push(ROOM_TEXT.people.successor(member.successionRank + 1));
           if (member.quality) bits.push(member.quality);
           if (member.rttMs !== null && !member.isSelf) bits.push(formatMs(member.rttMs));
+          if (speakers.includes(member.id)) bits.push(ROOM_TEXT.people.inVoice);
           setText(detail, bits.join(' · '));
           const canPass = selfIsHolder && !member.isSelf && member.canHost;
           pass.hidden = !canPass;
