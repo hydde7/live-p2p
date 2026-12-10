@@ -198,9 +198,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     blocks: [
       { kind: 'p', text: 'Para dois navegadores se acharem, o site troca uma mensagem curta e cifrada por servidores públicos (Nostr). Depois disso, vídeo, chat e voz vão direto entre os PCs e não passam por esses servidores.' },
       { kind: 'steps', items: [
-        'Confira a sua internet.',
-        'Desative extensões que bloqueiam WebSocket.',
-        'Clique em Atualizar. Se continuar, tente de novo daqui a alguns minutos.',
+        'Confira a internet e se a rede, uma extensão ou o antivírus bloqueou o WebSocket dos relays.',
+        'Abra Relays Nostr no rodapé para trocar os servidores ou restaurar os padrões. Os dois lados precisam de ao menos um relay em comum.',
+        'Se a falha for de conexão direta (WebRTC), confira o Wi-Fi ou a VPN de ambos. Trocar os relays não corrige a rota privada.',
       ] },
     ],
   },
@@ -210,8 +210,8 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     group: 'problems',
     blocks: [
       { kind: 'list', items: [
-        'O código tem 12 letras e números, em 3 grupos de 4.',
-        'Com a senha errada, a sala não responde.',
+        'Copie o link ou o código inteiro. Convites antigos de 12 caracteres não funcionam: peça um novo.',
+        'Se recebeu só o código e a sala tem senha, informe também a senha.',
         'Veja se quem transmite ainda está na sala e na mesma rede.',
         'Libere o microfone antes de entrar.',
       ] },

@@ -380,6 +380,7 @@ export function createTransportWith(deps: TransportDeps, env: TransportEnvironme
       }),
       opened.on('filter', () => events.emit('filter', filterReport())),
       opened.on('diagnostic', (entry) => events.emit('diagnostic', entry)),
+      opened.on('signaling-restored', () => events.emit('signaling-restored', undefined)),
     );
   };
 

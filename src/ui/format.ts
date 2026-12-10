@@ -19,5 +19,5 @@ export function cleanLabel(value: string, maxLength: number): string {
 export const normalizeNetworkName = (value: string): string => cleanLabel(value, 64).toLowerCase();
 
 export function maskInvite(link: string): string {
-  return link.replace(/([#&]p=)[^&]*/, '$1••••••');
+  return link.replace(/#.*$/, '#••••••');
 }

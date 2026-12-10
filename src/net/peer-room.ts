@@ -69,7 +69,7 @@ export interface PeerRoomConfig {
   readonly maxReceiveBytes: number;
   readonly rtcConfig: RTCConfiguration;
   readonly rtcPolyfill: typeof RTCPeerConnection;
-  readonly relayConfig: { readonly redundancy?: number; readonly urls?: string[]; readonly warnOnRelayFailure: boolean };
+  readonly relayConfig: { readonly urls: string[]; readonly warnOnRelayFailure: boolean };
 }
 
 export interface PeerRoomEnvironment {
@@ -105,6 +105,7 @@ export interface PeerRoomEvents {
   'ice-restart': { readonly from: PeerId };
   filter: CandidateFilterReport;
   diagnostic: DiagnosticEntry;
+  'signaling-restored': undefined;
 }
 
 export interface PeerRoom extends Emitter<PeerRoomEvents> {
@@ -287,9 +288,7 @@ export function createPeerRoom(options: PeerRoomOptions): PeerRoom {
   };
 
   const Filtered = createFilteredPeerConnection(env.PeerConnection, { localKinds, remoteKinds, onFiltered, reserveAudio: options.reserveAudio ?? false });
-  const relayConfig = env.relayUrls
-    ? { urls: [...env.relayUrls], warnOnRelayFailure: false }
-    : { redundancy: TRYSTERO.relayRedundancy, warnOnRelayFailure: false };
+  const relayUrls = [...(env.relayUrls ?? TRYSTERO.relayUrls)];
   const config: PeerRoomConfig = {
     appId: APP_ID,
     identity: TRYSTERO.identity,
@@ -299,7 +298,7 @@ export function createPeerRoom(options: PeerRoomOptions): PeerRoom {
     maxReceiveBytes: MAX_CONTROL_BYTES,
     rtcConfig: { iceServers: [], bundlePolicy: 'max-bundle' },
     rtcPolyfill: Filtered,
-    relayConfig,
+    relayConfig: { urls: relayUrls, warnOnRelayFailure: false },
   };
   const room = env.joinRoom(config, options.roomId);
 
@@ -669,37 +668,45 @@ export function createPeerRoom(options: PeerRoomOptions): PeerRoom {
     );
   }
 
+  const relays = (): { open: number; total: number } => {
+    const sockets = env.relaySockets();
+    return { open: relayUrls.filter(url => sockets[url]?.readyState === 1).length, total: relayUrls.length };
+  };
+  const checkRelays = (nativeFailure = false): void => {
+    if (left) return;
+    const { open, total } = relays();
+    const now = timers.now();
+    const detail = `Conexões Nostr abertas: ${open}/${total}`;
+    if (open > 0) {
+      relayDownSince = null;
+      if (relayReported) {
+        relayReported = false;
+        events.emit('signaling-restored', undefined);
+      }
+      if (nativeFailure) diagnose('signaling-failed', null, detail);
+      return;
+    }
+    relayDownSince ??= now;
+    if (!relayReported && (nativeFailure || now - relayDownSince >= RELAY_OUTAGE_MS)) {
+      relayReported = true;
+      diagnose('signaling-unreachable', null, detail);
+    }
+  };
   disposers.push(room.onPeerJoin(({ peerId }) => addPeer(asPeerId(peerId))));
   disposers.push(room.onPeerLeave(({ peerId }) => removePeer(asPeerId(peerId))));
   disposers.push(
     room.onError((error) => {
-      if (error.code === 'room-full') diagnose('room-full', error.peerId ? asPeerId(error.peerId) : null, null);
-      else if (error.code === 'relay-failed') checkRelays();
-      else if (error.code === 'peer-error' || error.code === 'peer-connect-failed' || error.code === 'handshake-failed') {
-        diagnose('peer-connection-error', error.peerId ? asPeerId(error.peerId) : null, error.code);
+      const peer = error.peerId ? asPeerId(error.peerId) : null;
+      if (error.code === 'room-full') diagnose('room-full', peer, null);
+      else if (error.code === 'relay-failed') checkRelays(true);
+      else if (error.code === 'peer-error' || error.code === 'peer-connect-failed') {
+        diagnose('peer-connection-error', peer, error.code);
+      } else if (error.code === 'decrypt-failed' || error.code === 'handshake-failed') {
+        diagnose('peer-authentication-failed', peer, error.code);
       }
     }),
   );
-
-  const relays = (): { open: number; total: number } => {
-    const sockets = Object.values(env.relaySockets());
-    return { open: sockets.filter((socket) => socket.readyState === 1).length, total: sockets.length };
-  };
-  const checkRelays = (): void => {
-    if (left) return;
-    const now = timers.now() as number;
-    if (relays().open > 0) {
-      relayDownSince = null;
-      relayReported = false;
-      return;
-    }
-    relayDownSince ??= now;
-    if (!relayReported && now - relayDownSince >= RELAY_OUTAGE_MS) {
-      relayReported = true;
-      const connected = [...peers.values()].filter(isAuthorized).length;
-      diagnose('signaling-unreachable', null, `relays open: 0; peers still connected: ${connected}`);
-    }
-  };
+  checkRelays();
   disposers.push(timers.every(RELAY_CHECK_MS, () => {
     checkRelays();
     for (const record of peers.values()) {

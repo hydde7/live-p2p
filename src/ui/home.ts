@@ -1,6 +1,7 @@
 import {
   QUALITIES,
   ROOM_LIMITS,
+  TRYSTERO,
   parseInvite,
   type BrowseSession,
   type BrowseState,
@@ -15,6 +16,7 @@ import {
   type Unsubscribe,
 } from '../contracts';
 import { browserCaptureEnvironment, captureSupportOf } from '../media/capture';
+import { takeInviteFromLocation } from '../net/invite';
 import { openModal } from './dialog';
 import { append, clear, h, must, nextId, prefersReducedMotion, type Child } from './dom';
 import { cleanLabel, formatCount, plural } from './format';
@@ -75,6 +77,7 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
   let browse: BrowseSession | null = null;
   let browseOffs: Unsubscribe[] = [];
   let browseState: BrowseState | null = null;
+  let browseStopping = Promise.resolve();
   let browseAttempt = 0;
   let selectedKey: string | null = null;
   let busy = false;
@@ -84,6 +87,7 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
   let unmountRoom: Unmount | null = null;
   let homeGeneration = 0;
   let asking: Promise<string | null> | null = null;
+  let editingRelays = false;
   const rooms = new Map<string, RoomEntry>();
   let ui: HomeRefs | null = null;
   let listenersOff: Unsubscribe[] = [];
@@ -107,7 +111,10 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
   const discoveryReady = async (): Promise<DiscoveryPort> => {
     if (discovery) return discovery;
     if (typeof source !== 'function') return (discovery = source);
-    discoveryLoad ??= source().then((port) => (discovery = port));
+    discoveryLoad ??= source().then((port) => (discovery = port)).catch(error => {
+      discoveryLoad = null;
+      throw error;
+    });
     return discoveryLoad;
   };
 
@@ -129,6 +136,61 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
 
   async function ensureNickname(): Promise<string | null> {
     return nickname || askNickname();
+  }
+
+  async function configureRelays(): Promise<void> {
+    if (!ui || busy || editingRelays) return;
+    editingRelays = true;
+    const generation = homeGeneration;
+    const T = HOME_TEXT.relays;
+    try {
+      const { loadRelayUrls, saveRelayUrls } = await import('../net/environment');
+      if (generation !== homeGeneration || !ui) return;
+      const id = nextId('relays');
+      const input = h('textarea', {
+        id, rows: TRYSTERO.maxRelayUrls, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off',
+        value: loadRelayUrls().join('\n'), 'aria-describedby': `${id}-hint ${id}-error`,
+      });
+      const error = h('p', { class: 'field-error', id: `${id}-error`, role: 'alert' });
+      const apply = (value: string | null): void => {
+        if (generation !== homeGeneration || !ui) {
+          modal.close();
+          return;
+        }
+        const result = saveRelayUrls(value);
+        if (result === 'invalid') {
+          error.textContent = T.invalid;
+          input.setAttribute('aria-invalid', 'true');
+          input.focus();
+          return;
+        }
+        modal.close('ok');
+        if (result === 'temporary') showNotice(T.temporary, null, 'info');
+        else announce(T.updated);
+        void startBrowse();
+      };
+      const form = h('form', { class: 'modal-form' },
+        h('div', { class: 'field' },
+          h('label', { for: id, text: T.label }), input,
+          h('p', { class: 'field-hint', id: `${id}-hint`, text: T.hint }), error,
+        ),
+        h('div', { class: 'modal-actions' },
+          h('button', { type: 'button', class: 'button', text: T.reset, onclick: () => apply(null) }),
+          h('button', { type: 'button', class: 'button', text: T.cancel, onclick: () => modal.close() }),
+          h('button', { type: 'submit', class: 'button button--primary', text: T.save }),
+        ),
+      );
+      const modal = openModal({ title: T.title, body: [form], initialFocus: 'textarea' });
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        apply(input.value);
+      });
+      await modal.closed;
+    } catch {
+      if (generation === homeGeneration) showNotice(T.unavailable, 'servidores-de-encontro');
+    } finally {
+      editingRelays = false;
+    }
   }
 
   function askNickname(): Promise<string | null> {
@@ -211,7 +273,7 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
     const ping = h('span', { class: 'room-ping' });
     const row = h(
       'div',
-      { class: 'room-row is-entering', role: 'option', id: nextId('room'), 'aria-selected': 'false', 'data-key': key },
+      { class: 'room-row is-entering', role: 'option', id: nextId('room'), 'aria-selected': 'false' },
       lock,
       h('span', { class: 'room-main' }, name, h('span', { class: 'room-sub' }, HOME_TEXT.list.host, ': ', host, info)),
       h('span', { class: 'room-count' }, viewers, h('span', { class: 'room-count-caption', text: HOME_TEXT.list.viewers })),
@@ -358,16 +420,16 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
     if (micDenied) return LIST_MESSAGES.microphoneDenied;
     if (!micReady) return LIST_MESSAGES.needMicrophone;
     if (rooms.size > 0) return null;
-    if (!browse || !browseState) return LIST_MESSAGES.preparing;
+    if (!browseState) return LIST_MESSAGES.preparing;
+    if (browseState.status === 'stopped') return LIST_MESSAGES.stopped;
     const diagnostics = browseState.diagnostics;
     const has = (code: DiagnosticCode): boolean => diagnostics.includes(code);
-    if (has('signaling-unreachable')) return LIST_MESSAGES.signaling;
+    if (has('signaling-unreachable') || has('signaling-failed')) return LIST_MESSAGES.signaling;
     if (has('no-vpn-candidates') || has('mic-permission-needed') || has('mic-permission-denied')) return LIST_MESSAGES.noVpnAddress;
     if (browseState.status === 'error') return LIST_MESSAGES.failed;
     if (browseState.unverifiedHosts > 0) return unreachableMessage(browseState.unverifiedHosts);
     if (browseState.status === 'deriving') return LIST_MESSAGES.preparing;
     if (browseState.status === 'searching') return LIST_MESSAGES.searching;
-    if (browseState.status === 'stopped') return LIST_MESSAGES.stopped;
     return LIST_MESSAGES.empty;
   }
 
@@ -399,13 +461,14 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
     ui.empty.setAttribute('role', message.tone === 'blocking' ? 'alert' : 'status');
   }
 
-  async function stopBrowse(): Promise<void> {
+  function stopBrowse(): Promise<void> {
     for (const off of browseOffs) off();
     browseOffs = [];
     const session = browse;
     browse = null;
     browseState = null;
-    if (session) await session.stop().catch(() => undefined);
+    if (session) browseStopping = session.stop().catch(() => undefined);
+    return browseStopping;
   }
 
   async function startBrowse(): Promise<void> {
@@ -421,7 +484,7 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
       port = await discoveryReady();
     } catch {
       if (attempt !== browseAttempt || generation !== homeGeneration || destroyed) return;
-      browseState = { status: 'error', unverifiedHosts: 0, diagnostics: ['signaling-unreachable'] };
+      browseState = { status: 'error', unverifiedHosts: 0, diagnostics: [] };
       renderListState();
       return;
     }
@@ -459,7 +522,8 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
   function refresh(): void {
     if (!ui) return;
     announce('Atualizando a lista.');
-    if (!browse || browseState?.status === 'stopped' || browseState?.status === 'error') {
+    if (!browse || browseState?.status === 'stopped' || browseState?.status === 'error' ||
+        browseState?.diagnostics.includes('signaling-failed')) {
       void startBrowse();
       return;
     }
@@ -547,7 +611,7 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
     const initial = handle.snapshot();
     if (initial.phase !== 'in-room') {
       await handle.leave().catch(() => undefined);
-      throw { code: initial.diagnostics.at(-1)?.code ?? 'signaling-unreachable' };
+      throw { code: initial.diagnostics.at(-1)?.code ?? 'room-open-failed' };
     }
     activeRoom = handle;
     teardownHome();
@@ -745,7 +809,7 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
   function buildDirectPanel(): { readonly panel: HTMLElement; readonly invite: HTMLInputElement; readonly password: HTMLInputElement; readonly error: HTMLElement } {
     const inviteId = nextId('invite');
     const passId = nextId('invite-pass');
-    const invite = h('input', { type: 'text', id: inviteId, name: 'invite', autocomplete: 'off', spellcheck: 'false', placeholder: HOME_TEXT.direct.invitePlaceholder, 'aria-describedby': `${inviteId}-error` });
+    const invite = h('input', { type: 'password', id: inviteId, name: 'invite', autocomplete: 'off', spellcheck: 'false', placeholder: HOME_TEXT.direct.invitePlaceholder, 'aria-describedby': `${inviteId}-error` });
     const password = h('input', { type: 'password', id: passId, name: 'invite-password', autocomplete: 'off', maxlength: ROOM_LIMITS.passwordMax });
     const error = h('p', { class: 'field-error', id: `${inviteId}-error` });
     const form = h(
@@ -803,7 +867,11 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
       h(
         'footer',
         { class: 'footer' },
-        h('nav', { 'aria-label': 'Ajuda' }, helpLink('baixar-radmin', HOME_TEXT.footer.radmin), helpLink('hamachi', HOME_TEXT.footer.hamachi), helpLink('navegadores', HOME_TEXT.footer.browsers), helpLink('', HOME_TEXT.footer.help)),
+        h('nav', { 'aria-label': 'Ajuda e configurações' },
+          helpLink('baixar-radmin', HOME_TEXT.footer.radmin), helpLink('hamachi', HOME_TEXT.footer.hamachi),
+          helpLink('navegadores', HOME_TEXT.footer.browsers), helpLink('', HOME_TEXT.footer.help),
+          h('button', { type: 'button', class: 'link', text: HOME_TEXT.footer.relays, onclick: () => void configureRelays() }),
+        ),
       ),
     );
     empty.setAttribute('tabindex', '-1');
@@ -827,25 +895,22 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
   }
 
   function handleHash(): boolean {
-    if (!ui || busy) return false;
-    const hash = location.hash;
-    const anchor = helpAnchorFromHash(hash);
+    const anchor = helpAnchorFromHash(location.hash);
     if (anchor !== null) {
+      if (!ui || busy) return false;
       void openHelpAt(anchor);
       return true;
     }
-    if (!/(^|[#&])(v|c)=/.test(hash)) return false;
-    // The password lives in the fragment: take it out of the address bar and the history entry once read.
-    history.replaceState(null, '', location.pathname + location.search);
-    const result = parseInvite(hash);
+    const result = takeInviteFromLocation();
+    if (!result) return false;
+    if (!ui) return true;
     if (!result.ok) {
       showNotice(`O convite do link não abriu. ${INVITE_ERROR_TEXT[result.error]}`, 'sala-nao-encontrada');
-      ui.directInvite.value = new URLSearchParams(hash.slice(1)).get('c') ?? '';
       return true;
     }
     ui.directInvite.value = result.invite.code;
     ui.directPassword.value = result.invite.password ?? '';
-    void ensureNickname().then((who) => {
+    if (!busy) void ensureNickname().then((who) => {
       if (who && !destroyed && ui) void open({ kind: 'join', invite: result.invite, nickname: who }, HOME_TEXT.direct.title);
     });
     return true;
@@ -864,12 +929,7 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
     renderListState();
     const onVisibility = (): void => browse?.setVisible(document.visibilityState === 'visible');
     document.addEventListener('visibilitychange', onVisibility);
-    const onHash = (): void => void handleHash();
-    window.addEventListener('hashchange', onHash);
-    listenersOff = [
-      () => document.removeEventListener('visibilitychange', onVisibility),
-      () => window.removeEventListener('hashchange', onHash),
-    ];
+    listenersOff = [() => document.removeEventListener('visibilitychange', onVisibility)];
     const generation = homeGeneration;
     handleHash();
     if (!nickname) void askNickname();
@@ -879,10 +939,13 @@ export function mountHome(root: HTMLElement, source: DiscoverySource, openRoom: 
     });
   }
 
+  const onHash = (): void => void handleHash();
+  window.addEventListener('hashchange', onHash);
   showHome(null);
 
   return () => {
     destroyed = true;
+    window.removeEventListener('hashchange', onHash);
     homeGeneration += 1;
     opening?.abort();
     void activeRoom?.leave().catch(() => undefined);

@@ -26,12 +26,16 @@ export interface Emitter<Events extends object> {
 }
 
 export const APP_ID = 'live-p2p';
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export const TRYSTERO = {
   package: '@trystero-p2p/nostr',
   version: '0.27.0',
-  relayRedundancy: 6,
+  relayUrls: [
+    'wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.wavlake.com',
+    'wss://yabu.me', 'wss://nostr.data.haus', 'wss://relay.mostro.network',
+  ],
+  maxRelayUrls: 6,
   identity: 'none',
   iceServers: [] as readonly never[],
 } as const;
@@ -298,23 +302,21 @@ export interface FragmentMeta {
   readonly repaired: boolean;
 }
 
-export const ROOM_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-export const ROOM_CODE_BODY_LENGTH = 11;
-export const ROOM_CODE_LENGTH = 12;
-export const ROOM_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{12}$/;
-export const INVITE_VERSION = '1';
+const ROOM_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const ROOM_CODE_BYTES = 32;
+const ROOM_CODE_BODY_LENGTH = 52;
+const ROOM_CODE_LENGTH = ROOM_CODE_BODY_LENGTH + 1;
+const ROOM_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{53}$/;
+export const INVITE_VERSION = '2';
 
 export const ROOM_KDF = {
   prefix: 'room:',
-  salt: 'live-p2p/room/v1',
-  iterations: 600_000,
-  bits: 256,
-  hash: 'SHA-256',
+  domain: 'live-p2p/room/v2',
 } as const;
 
 export const LOBBY_KDF = {
   prefix: 'lobby:',
-  salt: 'live-p2p/lobby/v1',
+  salt: 'live-p2p/lobby/v2',
   iterations: 600_000,
   bits: 256,
   hash: 'SHA-256',
@@ -331,7 +333,7 @@ export type InviteResult = { readonly ok: true; readonly invite: Invite } | { re
 
 const symbolValue = (symbol: string): number => ROOM_CODE_ALPHABET.indexOf(symbol);
 
-export function roomCodeCheckSymbol(body: string): string {
+function roomCodeCheckSymbol(body: string): string {
   let factor = 2;
   let sum = 0;
   for (let i = body.length - 1; i >= 0; i--) {
@@ -343,25 +345,23 @@ export function roomCodeCheckSymbol(body: string): string {
   return ROOM_CODE_ALPHABET.charAt((32 - (sum % 32)) % 32);
 }
 
-export function normalizeRoomCode(input: string): string | null {
-  const cleaned = input.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
-  return ROOM_CODE_PATTERN.test(cleaned) ? cleaned : null;
-}
-
 export function isValidRoomCode(code: string): code is RoomCode {
-  return ROOM_CODE_PATTERN.test(code) && roomCodeCheckSymbol(code.slice(0, ROOM_CODE_BODY_LENGTH)) === code.charAt(ROOM_CODE_BODY_LENGTH);
+  // The last body symbol carries the one remaining bit of the 256-bit secret.
+  const lastBit = code.charAt(ROOM_CODE_BODY_LENGTH - 1);
+  return ROOM_CODE_PATTERN.test(code) && (lastBit === '0' || lastBit === '1') &&
+    roomCodeCheckSymbol(code.slice(0, ROOM_CODE_BODY_LENGTH)) === code.charAt(ROOM_CODE_BODY_LENGTH);
 }
 
-export function createRoomCode(random: Uint8Array): RoomCode {
-  if (random.length < 7) throw new RangeError('createRoomCode needs 7 random bytes');
+export function createRoomCode(): RoomCode {
   let bits = 0n;
-  for (let i = 0; i < 7; i++) bits = (bits << 8n) | BigInt(random[i] ?? 0);
+  for (const byte of crypto.getRandomValues(new Uint8Array(ROOM_CODE_BYTES))) bits = (bits << 8n) | BigInt(byte);
   let body = '';
-  for (let i = 0; i < ROOM_CODE_BODY_LENGTH; i++) body += ROOM_CODE_ALPHABET.charAt(Number((bits >> BigInt(5 * i)) & 31n));
+  for (let i = 0; i < ROOM_CODE_BODY_LENGTH; i++) {
+    body += ROOM_CODE_ALPHABET.charAt(Number(bits & 31n));
+    bits >>= 5n;
+  }
   return (body + roomCodeCheckSymbol(body)) as RoomCode;
 }
-
-export const formatRoomCode = (code: RoomCode): string => `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8, 12)}`;
 
 export function formatInviteLink(origin: string, invite: Invite): string {
   const params = new URLSearchParams({ v: INVITE_VERSION, c: invite.code });
@@ -411,6 +411,7 @@ export const STORAGE_KEYS = {
   nickname: 'live-p2p.nickname',
   quality: 'live-p2p.quality',
   volume: 'live-p2p.volume',
+  relayUrls: 'live-p2p.relay-urls',
 } as const;
 
 export type QualityPreference = 'auto' | Quality;
@@ -554,6 +555,7 @@ export interface TransportEvents {
   drain: { readonly id: PeerId };
   filter: CandidateFilterReport;
   diagnostic: DiagnosticEntry;
+  'signaling-restored': undefined;
   recovery: TransportRecovery;
   /** Delivered only while the route to that peer is verified; `null` means stop playing it. */
   voice: { readonly from: PeerId; readonly stream: MediaStream | null };
@@ -1075,9 +1077,12 @@ export const DIAGNOSTICS = {
   'route-changed': { severity: 'warning', area: 'vpn', help: 'rota' },
   'voice-route-blocked': { severity: 'warning', area: 'vpn', help: 'rota' },
   'vpn-rtt-high': { severity: 'warning', area: 'vpn', help: 'radmin-relay' },
-  'signaling-unreachable': { severity: 'blocking', area: 'signaling', help: 'servidores-de-encontro' },
+  'signaling-unreachable': { severity: 'warning', area: 'signaling', help: 'servidores-de-encontro' },
+  'signaling-failed': { severity: 'warning', area: 'signaling', help: 'servidores-de-encontro' },
   'signaling-manual-recovery': { severity: 'warning', area: 'signaling', help: 'servidores-de-encontro' },
-  'peer-connection-error': { severity: 'warning', area: 'signaling', help: 'rota' },
+  'peer-connection-error': { severity: 'warning', area: 'vpn', help: 'rota' },
+  'peer-authentication-failed': { severity: 'warning', area: 'room', help: 'sala-nao-encontrada' },
+  'room-open-failed': { severity: 'blocking', area: 'room', help: 'sala-nao-encontrada' },
   'join-timeout': { severity: 'blocking', area: 'room', help: 'sala-nao-encontrada' },
   'room-full': { severity: 'blocking', area: 'room', help: 'sala-cheia' },
   'protocol-mismatch': { severity: 'blocking', area: 'room', help: 'atualizar-pagina' },

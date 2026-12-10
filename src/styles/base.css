@@ -251,7 +251,8 @@ p {
 
 input[type='text'],
 input[type='password'],
-select {
+select,
+.field textarea {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -266,19 +267,22 @@ select {
 
 input[type='text']:hover,
 input[type='password']:hover,
-select:hover {
+select:hover,
+.field textarea:hover {
   border-color: var(--color-off);
 }
 
 input[type='text']:focus,
 input[type='password']:focus,
-select:focus {
+select:focus,
+.field textarea:focus {
   border-color: var(--color-accent);
 }
 
 input[type='text']:focus-visible,
 input[type='password']:focus-visible,
-select:focus-visible {
+select:focus-visible,
+.field textarea:focus-visible {
   outline-offset: -1px;
 }
 
@@ -287,8 +291,14 @@ input::placeholder {
   opacity: 1;
 }
 
-input[aria-invalid='true'] {
+input[aria-invalid='true'],
+.field textarea[aria-invalid='true'] {
   border-color: var(--color-bad);
+}
+
+.field textarea {
+  padding-block: 10px;
+  resize: vertical;
 }
 
 .field-row {
