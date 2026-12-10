@@ -1,4 +1,4 @@
-import { DIAGNOSTICS, ROOM_LIMITS, type DiagnosticCode, type InviteError } from '../contracts';
+import { DIAGNOSTICS, ROOM_LIMITS, TRYSTERO, type DiagnosticCode, type InviteError } from '../contracts';
 import { plural } from './format';
 
 export const HOME_TEXT = {
@@ -53,7 +53,7 @@ export const HOME_TEXT = {
   direct: {
     title: 'Entrar com convite',
     inviteLabel: 'Link ou código do convite',
-    invitePlaceholder: 'Cole o link ou digite o código',
+    invitePlaceholder: 'Cole o link ou o código',
     passwordLabel: 'Senha (se houver)',
     submit: 'Entrar',
   },
@@ -61,7 +61,20 @@ export const HOME_TEXT = {
     radmin: 'Radmin VPN',
     hamachi: 'Hamachi',
     browsers: 'Navegadores',
+    relays: 'Relays Nostr',
     help: 'Ajuda',
+  },
+  relays: {
+    title: 'Relays Nostr',
+    label: 'Endereços dos servidores de encontro',
+    hint: `Use até ${TRYSTERO.maxRelayUrls} endereços wss://, um por linha. Quem cria e quem entra precisam ter ao menos um servidor em comum.`,
+    save: 'Salvar',
+    reset: 'Restaurar padrões',
+    cancel: 'Cancelar',
+    invalid: 'Confira a lista: use endereços wss:// sem credenciais, parâmetros ou fragmentos.',
+    updated: 'Relays atualizados.',
+    temporary: 'Os relays foram alterados nesta aba, mas não puderam ser salvos neste navegador.',
+    unavailable: 'Não foi possível abrir as configurações dos relays. Recarregue a página e tente de novo.',
   },
   joining: {
     titleJoin: 'Entrando na sala',
@@ -133,9 +146,9 @@ export const LIST_MESSAGES = {
   },
   signaling: {
     tone: 'blocking',
-    title: 'Sem internet para buscar salas',
-    hint: 'O site usa a internet só para os PCs se acharem. Confira a conexão e clique em Atualizar.',
-    help: { anchor: 'servidores-de-encontro', label: 'Por que precisa de internet?' },
+    title: 'Falha nos servidores de encontro (Nostr)',
+    hint: 'Confira a internet ou altere os Relays Nostr no rodapé. Depois, clique em Atualizar.',
+    help: { anchor: 'servidores-de-encontro', label: 'Como conferir' },
     action: 'refresh',
   },
   stopped: {
@@ -165,10 +178,10 @@ export function unreachableMessage(count: number): ListMessage {
 }
 
 export const INVITE_ERROR_TEXT: Readonly<Record<InviteError, string>> = {
-  empty: 'Cole o link do convite ou digite o código.',
+  empty: 'Cole o link ou o código do convite.',
   'bad-link': 'Esse link não parece um convite do live-p2p. Peça outro ao host.',
   'bad-version': 'Esse convite é de outra versão. Peça um link novo ao host.',
-  'bad-length': 'O código tem 12 letras e números, em três grupos de quatro. Confira se faltou algum.',
+  'bad-length': 'O código está incompleto ou é de outra versão. Copie um convite novo com o host.',
   'bad-symbol': 'O código tem um caractere que não existe nele. Confira as letras e os números.',
   'bad-checksum': 'O código não confere. Confira se digitou tudo certo ou cole o link do convite.',
 };
@@ -183,9 +196,12 @@ const diagnosticText = {
   'route-changed': 'O caminho da conexão mudou. Verificando de novo.',
   'voice-route-blocked': 'O áudio da voz foi interrompido enquanto a rota é verificada.',
   'vpn-rtt-high': 'O ping está alto. Veja se o Radmin mostra Relay/TCP para essa pessoa.',
-  'signaling-unreachable': 'Sem internet para encontrar a sala. Confira a conexão.',
+  'signaling-unreachable': 'Nenhuma conexão com os servidores de encontro (Nostr). Confira a internet ou troque os relays.',
+  'signaling-failed': 'Não foi possível iniciar a sinalização Nostr. Confira os relays.',
   'signaling-manual-recovery': 'A conexão precisa ser refeita. Entre na sala de novo pelo convite ou código.',
-  'peer-connection-error': 'A conexão com esta pessoa falhou. Confira a rede local ou VPN.',
+  'peer-connection-error': 'A conexão direta (WebRTC) falhou. Confira a rede local ou VPN.',
+  'peer-authentication-failed': 'Não foi possível confirmar a autenticidade da conexão. Confira o convite e a senha da sala.',
+  'room-open-failed': 'Tente de novo. Se repetir, confira a rede e o microfone.',
   'join-timeout': 'Não achamos essa sala. Confira o código e a senha, e se quem transmite está na mesma rede.',
   'room-full': `A sala está cheia. O limite é de ${ROOM_LIMITS.maxPeers} pessoas.`,
   'protocol-mismatch': 'Essa sala usa outra versão do live-p2p. Atualize a página e tente de novo.',
@@ -226,7 +242,7 @@ export const helpAnchorOf = (code: DiagnosticCode): string => DIAGNOSTICS[code].
 
 export function describeOpenError(reason: unknown): { readonly code: DiagnosticCode | null; readonly message: string } {
   const code = (reason as { code?: unknown } | null)?.code;
-  if (typeof code === 'string' && code in DIAGNOSTICS) {
+  if (typeof code === 'string' && Object.hasOwn(DIAGNOSTICS, code)) {
     const known = code as DiagnosticCode;
     return { code: known, message: DIAGNOSTIC_TEXT[known] };
   }

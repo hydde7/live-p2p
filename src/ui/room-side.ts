@@ -1,6 +1,6 @@
 // Lists are keyed and patched in place. Re-rendering them would drop the keyboard focus of whoever is
 // standing on a "Passar host" or help link when a snapshot arrives, which happens several times per second.
-import { DIAGNOSTICS, ROOM_LIMITS, formatRoomCode, type ChatItem, type MemberView, type PlaybackView, type RoomSnapshot, type SystemItem } from '../contracts';
+import { DIAGNOSTICS, ROOM_LIMITS, type ChatItem, type MemberView, type PlaybackView, type RoomSnapshot, type SystemItem } from '../contracts';
 import { SOCIAL_HISTORY, compareSocialItems, socialItemId } from '../social/items';
 import { h, must, nextId } from './dom';
 import { formatMs, formatSeconds, maskInvite } from './format';
@@ -176,7 +176,7 @@ export interface PeoplePanel {
 }
 
 export function createPeoplePanel(handlers: PeopleHandlers): PeoplePanel {
-  const code = h('p', { class: 'invite-code mono' });
+  const code = h('p', { class: 'invite-code mono', text: '••••-••••-••••' });
   const link = h('p', { class: 'invite-link mono' });
   let inviteLink = '';
   let inviteCode = '';
@@ -225,7 +225,6 @@ export function createPeoplePanel(handlers: PeopleHandlers): PeoplePanel {
       if (room && (room.inviteLink !== inviteLink || room.code !== inviteCode)) {
         inviteLink = room.inviteLink;
         inviteCode = room.code;
-        setText(code, formatRoomCode(room.code));
         setText(link, maskInvite(room.inviteLink));
         passwordNote.hidden = !room.hasPassword;
       }

@@ -36,6 +36,7 @@ const BROWSE_DIAGNOSTICS: ReadonlySet<DiagnosticCode> = new Set<DiagnosticCode>(
   'mic-permission-denied',
   'no-vpn-candidates',
   'signaling-unreachable',
+  'signaling-failed',
   'route-unverifiable',
   'route-blocked',
 ]);
@@ -228,8 +229,9 @@ export function createDiscoveryWith(deps: { readonly timers: TimerPort }, env: D
         budget.setVerified(peer.pc, allowed);
         if (allowed) {
           const removed = unverified.delete(key);
+          const signalingRecovered = diagnostics.delete('signaling-failed');
           updateRouteDiagnostics();
-          if (removed) publishState();
+          if (removed || signalingRecovered) publishState();
           return;
         }
         probes.delete(key);
@@ -273,6 +275,9 @@ export function createDiscoveryWith(deps: { readonly timers: TimerPort }, env: D
         if (!BROWSE_DIAGNOSTICS.has(entry.code) || diagnostics.has(entry.code)) return;
         diagnostics.add(entry.code);
         publishState();
+      }),
+      room.on('signaling-restored', () => {
+        if (diagnostics.delete('signaling-unreachable')) publishState();
       }),
     ];
 

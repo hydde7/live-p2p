@@ -3,7 +3,6 @@ import { cleanLabel } from './format';
 
 const HOST_DEFAULTS_KEY = 'live-p2p.ui.host';
 const NICKNAME_COOKIE = '__Host-live-p2p-nickname=';
-const NICKNAME_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
 function read(key: string): string | null {
   try {
@@ -19,33 +18,21 @@ function write(key: string, value: string): void {
   } catch {}
 }
 
-function readNicknameCookie(): string {
-  try {
-    const entry = document.cookie.split(';').find(part => part.trimStart().startsWith(NICKNAME_COOKIE));
-    return entry ? decodeURIComponent(entry.trimStart().slice(NICKNAME_COOKIE.length)) : '';
-  } catch {
-    return '';
-  }
-}
-
-function writeNicknameCookie(nickname: string): void {
-  try {
-    const maxAge = nickname ? NICKNAME_MAX_AGE_SECONDS : 0;
-    document.cookie = `${NICKNAME_COOKIE}${encodeURIComponent(nickname)}; Max-Age=${maxAge}; Path=/; Secure; SameSite=Lax`;
-  } catch {}
-}
-
 export function loadNickname(): string {
-  const nickname = cleanLabel(readNicknameCookie(), ROOM_LIMITS.nicknameMax);
-  if (nickname) return nickname;
-  const saved = cleanLabel(read(STORAGE_KEYS.nickname) ?? '', ROOM_LIMITS.nicknameMax);
-  if (saved) writeNicknameCookie(saved);
-  return saved;
+  try {
+    // Versions up to 1.0.0 kept the nickname in a cookie, which was sent to the server on every request.
+    const entry = document.cookie.split(';').map(part => part.trimStart()).find(part => part.startsWith(NICKNAME_COOKIE));
+    if (entry) {
+      document.cookie = `${NICKNAME_COOKIE}; Max-Age=0; Path=/; Secure; SameSite=Lax`;
+      const nickname = cleanLabel(decodeURIComponent(entry.slice(NICKNAME_COOKIE.length)), ROOM_LIMITS.nicknameMax);
+      if (nickname) return saveNickname(nickname);
+    }
+  } catch {}
+  return cleanLabel(read(STORAGE_KEYS.nickname) ?? '', ROOM_LIMITS.nicknameMax);
 }
 
 export function saveNickname(nickname: string): string {
   const clean = cleanLabel(nickname, ROOM_LIMITS.nicknameMax);
-  writeNicknameCookie(clean);
   write(STORAGE_KEYS.nickname, clean);
   return clean;
 }

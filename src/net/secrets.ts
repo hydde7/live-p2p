@@ -16,8 +16,8 @@ async function pbkdf2(secret: string, salt: string, iterations: number, bits: nu
 }
 
 export async function deriveRoomJoinParams(invite: Invite): Promise<TransportJoinParams> {
-  const digest = await pbkdf2(invite.code, ROOM_KDF.salt, ROOM_KDF.iterations, ROOM_KDF.bits, ROOM_KDF.hash);
-  return { roomId: ROOM_KDF.prefix + base64url(digest), password: `${invite.code}\u0000${invite.password ?? ''}` };
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(`${ROOM_KDF.domain}\u0000${invite.code}`));
+  return { roomId: ROOM_KDF.prefix + base64url(new Uint8Array(digest)), password: `${invite.code}\u0000${invite.password ?? ''}` };
 }
 
 /** Network names are compared trimmed and in lower case (Radmin and Hamachi show them as typed). */

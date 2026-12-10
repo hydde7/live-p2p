@@ -465,6 +465,14 @@
   text-decoration: none;
 }
 
+.footer button.link {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
 .footer .link:hover {
   color: var(--color-accent);
 }

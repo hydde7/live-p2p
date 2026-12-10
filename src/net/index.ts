@@ -9,7 +9,7 @@ export function createTransport(options: RoomOptions): TransportPort;
 export function createTransport(deps: TransportDeps): TransportPort;
 export function createTransport(options: RoomOptions | TransportDeps): TransportPort {
   if ('timers' in options) return createTransportWith(options, productionEnvironment());
-  const code = createRoomCode(crypto.getRandomValues(new Uint8Array(7)));
+  const code = createRoomCode();
   return createTransportWith({ timers: browserTimers, microphone: null }, productionEnvironment(), { code, password: options.password });
 }
 

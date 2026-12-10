@@ -78,7 +78,7 @@ async function connect(opening: Opening, ui?: SessionUiHooks, externalSignal?: A
   } catch (error) {
     controller.abort();
     microphone?.stop();
-    const code = diagnosticCode(error, 'signaling-unreachable');
+    const code = diagnosticCode(error, 'room-open-failed');
     await room?.close('failed', code);
     if (error instanceof RoomOpenError || (error instanceof DOMException && error.name === 'AbortError')) throw error;
     throw new RoomOpenError(code);
@@ -89,7 +89,7 @@ async function connect(opening: Opening, ui?: SessionUiHooks, externalSignal?: A
 }
 
 export async function openRoom(options: RoomOptions, ui?: SessionUiHooks, signal?: AbortSignal): Promise<RoomHandle> {
-  const code = createRoomCode(crypto.getRandomValues(new Uint8Array(7)));
+  const code = createRoomCode();
   return connect({
     host: options, invite: { code, password: options.password || null }, nickname: options.nickname, networks: options.networks,
     lowerQualityOnFailure: options.lowerQualityOnFailure,

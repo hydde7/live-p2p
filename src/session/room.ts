@@ -110,7 +110,7 @@ export class RoomSession implements RoomHandle {
       await abortable(this.transport.join(params), lifetime);
       lifetime.throwIfAborted();
       const self = this.transport.selfId;
-      if (!self) throw new RoomOpenError('signaling-unreachable');
+      if (!self) throw new RoomOpenError('room-open-failed');
       this.joinedAt = timers.now();
       this.social.start(self, this.inputs.nickname, this.microphone);
       this.topology.start({
@@ -138,7 +138,9 @@ export class RoomSession implements RoomHandle {
       transport.on('peer-join', () => this.publish()),
       transport.on('peer-ready', peer => {
         topology.handlePeerJoin(peer);
-        this.clearDiagnostics(['signaling-manual-recovery', 'route-blocked', 'route-unverifiable', 'route-pending'], peer.id);
+        this.clearDiagnostics(['signaling-manual-recovery', 'peer-connection-error', 'peer-authentication-failed',
+          'route-blocked', 'route-unverifiable', 'route-pending'], peer.id);
+        this.clearDiagnostics(['signaling-failed']);
         this.checkAdmission();
         this.publish();
       }),
@@ -164,6 +166,10 @@ export class RoomSession implements RoomHandle {
       transport.on('media', ({ from, message }) => topology.handleMedia(from, message)),
       transport.on('drain', ({ id }) => topology.handleDrain(id)),
       transport.on('diagnostic', entry => this.addDiagnostic(entry)),
+      transport.on('signaling-restored', () => {
+        this.clearDiagnostics(['signaling-unreachable']);
+        this.publish();
+      }),
       transport.on('recovery', recovery => {
         if (recovery.status === 'manual') this.diagnose('signaling-manual-recovery', recovery.peer, recovery.reason);
       }),
@@ -320,9 +326,12 @@ export class RoomSession implements RoomHandle {
     const links = this.transport.peers();
     if (links.some(ready)) return 'join-timeout';
     for (const code of ['mic-permission-denied', 'mic-permission-needed', 'no-vpn-candidates',
-      'route-blocked', 'route-unverifiable', 'signaling-unreachable'] as const) {
+      'route-blocked', 'route-unverifiable', 'peer-connection-error', 'peer-authentication-failed'] as const) {
       if (this.diagnostics.some(entry => entry.code === code)) return code;
     }
+    const relays = this.transport.metrics?.().relays;
+    if (relays?.total && relays.open === 0) return 'signaling-unreachable';
+    if (this.diagnostics.some(entry => entry.code === 'signaling-failed')) return 'signaling-failed';
     return 'join-timeout';
   }
 
@@ -476,7 +485,7 @@ export class RoomSession implements RoomHandle {
       if (!current) return;
       this.announcer = createDiscovery({ timers }).announce(this.inputs.networks, current, this.microphone);
       this.announcement = JSON.stringify(current);
-    }).catch(() => this.diagnose('signaling-unreachable')).finally(() => { this.announcing = false; });
+    }).catch(() => this.diagnose('signaling-failed')).finally(() => { this.announcing = false; });
   }
 
   private stopAnnouncing(): void {
