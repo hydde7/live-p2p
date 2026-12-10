@@ -94,7 +94,7 @@ export const HOME_TEXT = {
 export const MICROPHONE_TEXT = {
   title: 'Libere o microfone',
   why: 'Sem essa permissão, o navegador esconde o seu endereço na rede e as salas não aparecem.',
-  privacy: 'Nada é gravado. O microfone fica desligado até você ligar a voz dentro da sala.',
+  privacy: 'Nada é gravado. Você entra na sala com o microfone mudo: ninguém ouve você até você abrir o microfone.',
   allow: 'Permitir microfone',
   later: 'Agora não',
   more: 'Entender melhor',

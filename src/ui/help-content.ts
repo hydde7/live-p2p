@@ -120,7 +120,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     blocks: [
       { kind: 'p', text: 'O navegador esconde o seu endereço na rede local até o site ter permissão de microfone. Com esse endereço, os PCs se conectam direto, sem passar por servidor.' },
       { kind: 'list', items: [
-        'Nada é gravado. O microfone fica desligado até você ligar a voz dentro da sala.',
+        'Nada é gravado. Você entra na sala com o microfone mudo: ninguém ouve você até você abrir o microfone.',
         'Sem a permissão, a lista fica vazia e o convite não conecta.',
       ] },
       { kind: 'steps', items: [
@@ -241,6 +241,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         'Clique em «Compartilhar aba ou janela».',
         'Escolha a aba ou a janela do jogo.',
         'Se for uma aba, marque «Compartilhar áudio da aba».',
+        'Se for uma janela, marque «Compartilhar também o áudio do sistema».',
       ] },
       { kind: 'list', items: [
         'No Firefox, escolha uma janela e não a tela inteira. O som não vai junto.',
@@ -258,7 +259,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     blocks: [
       { kind: 'list', items: [
         'Em abas, marque «Compartilhar áudio da aba».',
-        'Em janelas, o som depende do navegador. Se a opção não aparecer, a janela vai sem som.',
+        'Em janelas, marque «Compartilhar também o áudio do sistema». Vai todo o som do PC, não só o da janela.',
+        'Se essa opção não aparecer, atualize o Chrome. Sem ela, a janela vai sem som.',
+        'Com o som do sistema, o player da sala fica mudo no seu PC para o som não dobrar.',
         'No Firefox, o som nunca vai junto. Para transmitir com som, use o Chrome ou o Opera GX.',
         'No Opera GX, confira o GX Control.',
       ] },
@@ -355,7 +358,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       { kind: 'list', items: [
         'O vídeo pode pular alguns segundos na troca.',
         'Para escolher quem assume, use «Passar host» na aba Pessoas.',
-        'Para assumir sem pausa, use «Ser reserva» e compartilhe a mesma aba ou janela.',
+        'Para ser o próximo da fila, use «Ser reserva». Não precisa compartilhar nada.',
+        'Para assumir sem pausa, quem é reserva pode usar «Deixar a tela pronta».',
+        'Com «Permitir que outra pessoa tome o host» ligado, qualquer pessoa que consiga transmitir usa «Tomar o host». Depois de uma troca, é preciso esperar alguns segundos para tomar de novo.',
       ] },
     ],
   },
