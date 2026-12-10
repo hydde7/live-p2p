@@ -1,0 +1,45 @@
+:root {
+  color-scheme: dark;
+
+  --color-stage: #0b0c0f;
+  --color-surface: #12141a;
+  --color-raised: #1b1e26;
+  --color-line: #2a2f3a;
+  --color-text: #f3f4f6;
+  --color-muted: #a3aab6;
+  --color-accent: #a970ff;
+  --color-accent-hover: #c39bff;
+  --color-accent-soft: rgb(169 112 255 / 0.1);
+  --color-ok: #4be39b;
+  --color-warn: #ffb547;
+  --color-bad: #ff5470;
+  --color-off: #5f6676;
+  --color-live: #ff2d55;
+
+  /* The two fallbacks carry size-adjust and metric overrides (declared in index.html), so the swap does not move text. */
+  --font-display: 'Display', 'Display Fallback', 'Bahnschrift', 'Arial Narrow', sans-serif;
+  --font-mono: 'Mono', 'Mono Fallback', 'Consolas', ui-monospace, monospace;
+  --font-body: system-ui, 'Segoe UI Variable', 'Segoe UI', sans-serif;
+
+  --cut: 0px;
+  --cut-sm: 0px;
+  --cut-lg: 0px;
+  --page-gutter: clamp(12px, 3vw, 32px);
+  --row-height: 64px;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+/* Browsers without corner-shape keep square corners instead of rounded ones. */
+@supports (corner-shape: bevel) {
+  :root {
+    --cut: 10px;
+    --cut-sm: 6px;
+    --cut-lg: 18px;
+  }
+
+  *,
+  ::before,
+  ::after {
+    corner-shape: bevel;
+  }
+}

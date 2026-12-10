@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="canonical" href="https://livep2p.hydde.dev/" />
+    <link rel="preload" href="/fonts/display.v1.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/mono.v1.woff2" as="font" type="font/woff2" crossorigin />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#0b0c0f" />
+    <meta
+      name="description"
+      content="Compartilhe uma transmissão com amigos na rede local ou VPN."
+    />
+    <title>live-p2p</title>
+    <style>
+      @font-face {
+        font-family: 'Display';
+        src: url('/fonts/display.v1.woff2') format('woff2');
+        font-weight: 500 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Display Fallback';
+        src: local('Bahnschrift');
+        size-adjust: 73%;
+        ascent-override: 135%;
+        descent-override: 29.4%;
+        line-gap-override: 0%;
+      }
+      @font-face {
+        font-family: 'Mono';
+        src: url('/fonts/mono.v1.woff2') format('woff2');
+        font-weight: 400;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Mono Fallback';
+        src: local('Consolas');
+        size-adjust: 115.7%;
+        ascent-override: 86.4%;
+        descent-override: 23.6%;
+        line-gap-override: 0%;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <noscript>O live-p2p precisa de JavaScript. Use o Chrome, o Opera GX ou o Firefox.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
