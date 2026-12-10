@@ -5,18 +5,58 @@
 </p>
 
 <p align="center">
-  <a href="https://livep2p.hydde.dev/"><img alt="Abrir livep2p.hydde.dev" src="https://img.shields.io/badge/abrir-livep2p.hydde.dev-a970ff?style=for-the-badge&labelColor=0b0c0f"></a>
-  <img alt="WebRTC direto" src="https://img.shields.io/badge/WebRTC-direto-a970ff?style=for-the-badge&logo=webrtc&logoColor=a970ff&labelColor=0b0c0f">
-  <img alt="Sem cadastro" src="https://img.shields.io/badge/cadastro-nenhum-f3f4f6?style=for-the-badge&labelColor=0b0c0f">
-  <img alt="Até 32 pessoas por sala" src="https://img.shields.io/badge/sala-at%C3%A9%2032%20pessoas-f3f4f6?style=for-the-badge&labelColor=0b0c0f">
+  <b>Transmita uma aba ou um jogo para os amigos, direto de PC para PC.</b><br>
+  Sem servidor de vídeo, sem cadastro e sem instalar nada.
 </p>
 
 <p align="center">
-  Transmita uma aba do navegador ou a janela de um jogo para os amigos.<br>
-  O vídeo, a voz e o chat vão <b>direto de um PC para o outro</b>, sem servidor no meio.
+  <a href="https://livep2p.hydde.dev/"><img alt="Abrir livep2p.hydde.dev" src="https://img.shields.io/badge/abrir-livep2p.hydde.dev-a970ff?style=for-the-badge&labelColor=0b0c0f"></a>
+  <img alt="WebRTC direto" src="https://img.shields.io/badge/WebRTC-direto-a970ff?style=for-the-badge&logo=webrtc&logoColor=a970ff&labelColor=0b0c0f">
+  <img alt="Até 32 pessoas por sala" src="https://img.shields.io/badge/sala-at%C3%A9%2032%20pessoas-f3f4f6?style=for-the-badge&labelColor=0b0c0f">
+  <a href="LICENSE"><img alt="Licença Apache 2.0" src="https://img.shields.io/badge/licen%C3%A7a-Apache%202.0-f3f4f6?style=for-the-badge&labelColor=0b0c0f"></a>
+</p>
+
+<p align="center">
+  <a href="https://livep2p.hydde.dev/"><b>Abrir o site</b></a> ·
+  <a href="#como-funciona">Como funciona</a> ·
+  <a href="#como-usar">Como usar</a> ·
+  <a href="#desenvolvimento">Desenvolvimento</a> ·
+  <a href="#contribuindo">Contribuindo</a> ·
+  <a href="README.en.md">English</a>
 </p>
 
 ---
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <b>🔒 Direto entre os PCs</b><br>
+      Vídeo, voz e chat vão pela rede local ou VPN e nunca passam por um servidor.
+    </td>
+    <td width="33%" valign="top">
+      <b>👥 Até 32 pessoas</b><br>
+      Quem assiste repassa o vídeo para os outros, então o host não fica sobrecarregado.
+    </td>
+    <td width="33%" valign="top">
+      <b>🎮 Aba ou jogo</b><br>
+      Compartilhe uma aba com som ou a janela de um jogo, de 480p a 1080p.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <b>🎙️ Voz e chat</b><br>
+      Converse com a sala sem abrir outro aplicativo.
+    </td>
+    <td width="33%" valign="top">
+      <b>📡 Salas na rede</b><br>
+      A lista mostra as salas abertas na sua rede, sem precisar trocar link.
+    </td>
+    <td width="33%" valign="top">
+      <b>✨ Sem cadastro</b><br>
+      É só abrir o site, escolher um apelido e entrar.
+    </td>
+  </tr>
+</table>
 
 ## Como funciona
 
@@ -24,11 +64,11 @@
   <img src="docs/como-funciona.svg" alt="Os navegadores se encontram por servidores públicos e depois trocam vídeo, voz e chat direto pela rede local ou VPN" width="100%">
 </p>
 
-1. **Encontro.** Os navegadores trocam uma mensagem curta e cifrada por servidores públicos [Nostr](https://nostr.com/), só para descobrir como se conectar.
-2. **Conferência.** Antes de mandar qualquer dado, o site confere que a conexão passa pela rede local ou pela VPN. Se o caminho sair para a internet, ele bloqueia.
-3. **Transmissão.** O host manda o vídeo para alguns amigos, que repassam para os outros. Assim ninguém fica sobrecarregado e a sala aguenta até 32 pessoas.
+1. **Encontro.** Os navegadores trocam uma mensagem curta e cifrada por relays públicos [Nostr](https://nostr.com/), só para descobrir como se conectar.
+2. **Verificação.** Antes de mandar qualquer dado, cada lado confere que a conexão passa pela rede local ou pela VPN. Se o caminho sair pela internet, a conexão é bloqueada.
+3. **Transmissão.** O host manda o vídeo para alguns amigos, que repassam para os outros.
 
-## Por que é seguro
+### Por que é seguro
 
 <p align="center">
   <img src="docs/p2p-vs-servidor.svg" alt="Num streaming comum o vídeo passa por um servidor de outra empresa; no live-p2p ele vai direto e não sai da rede" width="100%">
@@ -37,25 +77,32 @@
 | O quê | Por onde passa | Quem vê |
 | --- | --- | --- |
 | Vídeo, voz e chat | Direto entre os PCs, pela rede local ou VPN | Só quem está na sala |
-| Mensagem de encontro | Servidores Nostr públicos | Ninguém consegue ler: vai cifrada, e o código da sala vira um hash |
-| Seu apelido | Cookie e armazenamento do seu navegador | Só quem está na sala |
-| Senha da sala | Dentro do link, depois do `#` | Nenhum servidor: o navegador não envia essa parte |
+| Mensagem de encontro | Relays Nostr públicos | Ninguém lê o conteúdo: ela vai cifrada |
+| Senha da sala | No link, depois do `#` | Nenhum servidor: o navegador não envia essa parte |
 
-- **Não existe servidor de vídeo.** A conexão é criada sem STUN e sem TURN. Se o único caminho for pela internet, ela simplesmente não abre.
-- **Tudo cifrado.** O tráfego entre os PCs é cifrado pelo próprio WebRTC (DTLS). As mensagens de encontro usam AES-256-GCM com uma chave tirada do código e da senha da sala.
-- **Nome da sala e apelido só depois da conferência.** Na busca de salas, o host só se anuncia depois de confirmar que a conexão é local.
-- **Sem conta, sem banco de dados.** O site é só um conjunto de arquivos estáticos. Nada fica guardado em servidor.
-- **Microfone desligado.** A permissão serve para o navegador revelar o seu endereço na rede local. O microfone só liga quando você clica em **Ligar a voz**.
-- **Senha fora do endereço.** Depois de ler o convite, o site apaga a senha da barra de endereço e do histórico.
+- **Sem servidor de vídeo.** A conexão é criada sem STUN e sem TURN. Se o único caminho for pela internet, ela não abre.
+- **Tudo cifrado.** Entre os PCs, o WebRTC cifra tudo com DTLS. A mensagem de encontro usa AES-256-GCM.
+- **Microfone desligado.** A permissão só serve para o navegador revelar o seu endereço na rede local. A voz só liga quando você clica em **Ligar a voz**.
 
 ## Como usar
 
-1. Abra **[livep2p.hydde.dev](https://livep2p.hydde.dev/)** e diga como quer ser chamado.
-2. Clique em **Permitir microfone** para a lista encontrar as salas da sua rede.
-3. **Para transmitir:** use **Criar sala** e depois **Compartilhar aba ou janela**. Se for uma aba, marque **Compartilhar áudio da aba**.
-4. **Para assistir:** escolha a sala na lista ou cole o link em **Entrar com convite**.
+<p align="center">
+  <img src="docs/como-usar.svg" alt="Três passos: libere o microfone, crie a sala e chame os amigos" width="100%">
+</p>
 
-Não estão no mesmo Wi-Fi? Instalem o [Radmin VPN](https://www.radmin-vpn.com/) ou o [Hamachi](https://vpn.net/) e entrem na mesma rede. A ajuda do site explica o passo a passo.
+1. Abra **[livep2p.hydde.dev](https://livep2p.hydde.dev/)**, escolha um apelido e clique em **Permitir microfone**.
+2. **Para transmitir:** clique em **Criar sala** e depois em **Compartilhar aba ou janela**. Se for uma aba, marque **Compartilhar áudio da aba**.
+3. **Para assistir:** escolha a sala na lista ou cole o link em **Entrar com convite**.
+
+<details>
+<summary><b>Não estão no mesmo Wi-Fi?</b></summary>
+<br>
+
+Instalem o [Radmin VPN](https://www.radmin-vpn.com/) ou o [Hamachi](https://vpn.net/) e entrem na mesma rede. A ajuda do site explica o passo a passo.
+
+</details>
+
+### Navegadores
 
 | Navegador | Transmitir | Assistir |
 | --- | :---: | :---: |
@@ -66,15 +113,11 @@ Não estão no mesmo Wi-Fi? Instalem o [Radmin VPN](https://www.radmin-vpn.com/)
 | iPhone (iOS 17.1 ou mais novo) | ❌ | ✅ |
 | Android (Chrome) | ❌ | ✅ |
 
-- O Firefox não compartilha o áudio da aba nem da janela, então a transmissão sai sem som.
-- O navegador do celular não compartilha a tela, então o celular só assiste. Use o mesmo Wi-Fi de quem transmite.
-- O suporte a Safari, iPhone e Android é novo e ainda está em teste.
-
-A qualidade vai de 480p a 1080p, conforme a aceleração de hardware de quem transmite. Se o codificador falhar, a transmissão pode cair para uma qualidade menor em vez de parar: a opção fica em **Criar sala**.
+O navegador do celular não compartilha a tela, então o celular só assiste.
 
 ## Desenvolvimento
 
-Use a versão de Node.js de [`.node-version`](.node-version):
+Requer o Node.js da versão em [`.node-version`](.node-version).
 
 ```sh
 npm ci
@@ -83,22 +126,77 @@ npm run build     # verifica os tipos e gera dist/
 npm run preview   # serve o build
 ```
 
-Para testar a captura entre máquinas, sirva a página por HTTPS.
+Para testar entre duas máquinas, sirva a página por HTTPS.
 
-| Pasta | O que tem |
+### Estrutura
+
+```text
+src/
+├── contracts.ts   tipos, limites e protocolo
+├── net/           WebRTC, verificação de rota e convites
+├── discovery/     busca de salas na rede
+├── session/       a sala: junta rede, mídia e host
+├── host/          eleição do host
+├── tree/          distribuição do vídeo em árvore
+├── media/         captura, codificação e reprodução
+├── sync/          sincronização de relógio
+├── social/        chat e voz
+├── ui/            interface
+└── styles/        estilos
+```
+
+<details>
+<summary><b>Publicar o seu próprio deploy</b></summary>
+<br>
+
+O [workflow](.github/workflows/pages.yml) faz o build de todo PR para `master` e publica o `dist/` no Cloudflare Pages quando um commit entra em `master`.
+
+No repositório, configure os secrets `CLOUDFLARE_API_TOKEN` e `CLOUDFLARE_ACCOUNT_ID` e a variável `CLOUDFLARE_PAGES_PROJECT` com o nome do projeto no Pages. A branch de produção do Pages deve ser `master`.
+
+</details>
+
+## Contribuindo
+
+Contribuições são bem-vindas: relatos de bugs, ideias e pull requests.
+
+### Reportar um bug
+
+Abra uma [issue](https://github.com/hydde7/live-p2p/issues) com:
+
+- o navegador e o sistema de quem transmite e de quem assiste;
+- a rede usada (mesmo Wi-Fi, Radmin ou Hamachi);
+- a mensagem que o site mostrou e os passos para reproduzir.
+
+### Reportar uma falha de segurança
+
+Não abra uma issue pública. Use o [relato privado de vulnerabilidade](https://github.com/hydde7/live-p2p/security/advisories/new) do GitHub.
+
+### Enviar um pull request
+
+1. Para mudanças grandes, abra uma issue antes para discutir a ideia.
+2. Faça um fork e crie uma branch a partir de `master`.
+3. Siga o estilo do código existente e evite novas dependências sem discutir antes.
+4. Rode `npm run build` antes de abrir o PR. Ele precisa passar sem erros.
+5. Escreva as mensagens de commit no formato `(tipo): Descrição`, em inglês, por exemplo `(fix): Retry relay connection`.
+6. No PR, descreva o que mudou e como você testou, incluindo navegadores e tipo de rede.
+
+| Tipo | Quando usar |
 | --- | --- |
-| [`src/net/`](src/net/) | Conexões WebRTC, conferência de rota e convites |
-| [`src/discovery/`](src/discovery/) | Busca de salas na rede |
-| [`src/media/`](src/media/) | Captura, codificação e reprodução |
-| [`src/session/`](src/session/) | Sala: junta rede, mídia e escolha de host |
-| [`src/ui/`](src/ui/) e [`src/styles/`](src/styles/) | Interface |
+| `feat` | Funcionalidade nova |
+| `fix` | Correção de bug |
+| `docs` | Documentação |
+| `build` | Build e configuração do site |
+| `ci` | Workflows do GitHub Actions |
+| `chore` | Manutenção, versões e dependências |
 
-## Publicação
-
-O [workflow do GitHub Actions](.github/workflows/pages.yml) faz o build nos PRs para `master`. Quando um commit entra em `master`, ele publica o `dist/` no Cloudflare Pages pelo Wrangler.
-
-Para configurar o deploy, adicione os secrets `CLOUDFLARE_API_TOKEN` e `CLOUDFLARE_ACCOUNT_ID` e a variável `CLOUDFLARE_PAGES_PROJECT` com o nome do projeto no Pages. A branch de produção do Pages deve ser `master`, e o domínio é `livep2p.hydde.dev`.
+Ao contribuir, você concorda que a sua contribuição é licenciada sob a Apache License 2.0.
 
 ## Licença
 
-Código aberto sob a [Apache License 2.0](LICENSE): qualquer pessoa pode usar, copiar, modificar e distribuir, inclusive para fins comerciais, desde que mantenha o aviso de licença. As fontes têm [licenças próprias](public/fonts/) (SIL Open Font License).
+Código aberto sob a [Apache License 2.0](LICENSE). As fontes têm [licenças próprias](public/fonts/) (SIL Open Font License).
+
+---
+
+<p align="center">
+  <sub>Feito para assistir junto com os amigos, sem ninguém no meio.</sub>
+</p>
