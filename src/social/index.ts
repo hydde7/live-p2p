@@ -1,12 +1,12 @@
 import {
-  MEDIA, ROOM_LIMITS, asCommonMs, type ChatItem, type ClockPort, type LocalMs, type PeerId,
+  MEDIA, REACTION_LIMITS, ROOM_LIMITS, asCommonMs, type ChatItem, type ClockPort, type LocalMs, type PeerId,
   type ReactionItem, type ReactionKind, type SocialEvents, type SocialMessage, type SocialPort, type SystemItem,
   type TimerPort, type TransportPeerInfo, type TransportPort, type Unsubscribe,
 } from '../contracts';
 import { createEmitter } from '../sync/emitter';
 import { browserTimers } from '../sync/timers';
 import {
-  SOCIAL_HISTORY, compareSocialItems, isReactionKind, readChatItem, readReactionItem, readSystemItem, socialItemId,
+  SOCIAL_HISTORY, compareSocialItems, createRateLimit, isReactionKind, readChatItem, readReactionItem, readSystemItem, socialItemId,
 } from './items';
 import { createVoiceControl, voiceTransportFor } from './voice-control';
 
@@ -68,6 +68,8 @@ function makeSocial({ transport, clock, timers }: SocialDeps): SocialPort {
   const replies = new Map<PeerId, number>();
   const subscriptions: Unsubscribe[] = [];
   const drafts: Draft[] = [];
+  const sendLimit = createRateLimit(REACTION_LIMITS.perSecond, 2 * REACTION_LIMITS.perSecond);
+  const receiveLimits = new Map<PeerId, (now: number) => boolean>();
   let self: PeerId | null = null;
   let nick = '';
   let previousStamp = 0;
@@ -246,6 +248,7 @@ function makeSocial({ transport, clock, timers }: SocialDeps): SocialPort {
 
   function disconnect(peer: PeerId): void {
     connected.delete(peer);
+    receiveLimits.delete(peer);
     cancelReply(peer);
     voice.removePeer(peer);
   }
@@ -302,6 +305,7 @@ function makeSocial({ transport, clock, timers }: SocialDeps): SocialPort {
       reactions.length = 0;
       drafts.length = 0;
       connected.clear();
+      receiveLimits.clear();
       previousStamp = 0;
       syncPeer = 0;
       playoutDelay = MEDIA.playoutDelayMs;
@@ -322,6 +326,9 @@ function makeSocial({ transport, clock, timers }: SocialDeps): SocialPort {
           break;
         }
         case 'reaction': {
+          let allow = receiveLimits.get(from);
+          if (!allow) receiveLimits.set(from, allow = createRateLimit(2 * REACTION_LIMITS.perSecond, 4 * REACTION_LIMITS.perSecond));
+          if (!allow(timers.now())) break;
           const item = readReactionItem(message.item);
           if (item?.author === from && retain({ type: 'reaction', item, shown: false })) schedule();
           break;
@@ -338,7 +345,8 @@ function makeSocial({ transport, clock, timers }: SocialDeps): SocialPort {
       if (clean) submit({ type: 'chat', text: clean, at: timers.now() });
     },
     sendReaction(kind) {
-      if (isReactionKind(kind)) submit({ type: 'reaction', kind, at: timers.now() });
+      const now = timers.now();
+      if (isReactionKind(kind) && sendLimit(now)) submit({ type: 'reaction', kind, at: now });
     },
     postSystem(item) {
       if (self === null) return;
@@ -354,6 +362,7 @@ function makeSocial({ transport, clock, timers }: SocialDeps): SocialPort {
     resync() { if (self !== null) request('all'); },
     setVoice: voice.setVoice,
     setMuted: voice.setMuted,
+    setDeafened: voice.setDeafened,
     history: () => transcript.flatMap((entry) => entry.shown && entry.type === 'chat' ? [entry.item] : []),
     transcript: () => transcript.flatMap((entry) => entry.shown ? [entry.item] : []),
   };

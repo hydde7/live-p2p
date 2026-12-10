@@ -38,13 +38,15 @@ export function createVoiceControl(transport: TransportPort, onState: (state: Vo
   let output: VoiceOutput | null = null;
   let opening: { readonly controller: AbortController; readonly done: Promise<void> } | null = null;
   let muted = true;
+  let deafened = false;
   let permission: VoiceState['permission'] = 'prompt';
   let lastState: VoiceState | null = null;
 
   function report(): void {
     const speakers = output ? [...streams.keys()].filter((peer) => talking.get(peer)).sort() : [];
-    const state: VoiceState = { enabled: output !== null, muted, speakers, permission };
-    if (lastState?.enabled === state.enabled && lastState.muted === muted && lastState.permission === permission &&
+    const state: VoiceState = { enabled: output !== null, muted, deafened, speakers, permission };
+    if (lastState?.enabled === state.enabled && lastState.muted === muted && lastState.deafened === deafened &&
+        lastState.permission === permission &&
         lastState.speakers.length === speakers.length && speakers.every((peer, index) => lastState?.speakers[index] === peer)) return;
     lastState = state;
     onState(state);
@@ -71,6 +73,7 @@ export function createVoiceControl(transport: TransportPort, onState: (state: Vo
     output?.close();
     output = null;
     muted = true;
+    deafened = false;
   }
 
   function disable(): void {
@@ -99,6 +102,7 @@ export function createVoiceControl(transport: TransportPort, onState: (state: Vo
     signal.throwIfAborted();
     if (track.readyState !== 'live') throw new DOMException('Microphone track ended', 'NotReadableError');
     output = createVoiceOutput();
+    output.setMuted(deafened);
     track.enabled = !muted;
     track.addEventListener('ended', onEnded, { once: true });
     voiceTransport?.setVoiceTrack(track);
@@ -156,6 +160,12 @@ export function createVoiceControl(transport: TransportPort, onState: (state: Vo
         announce();
         report();
       }
+    },
+    setDeafened(next: boolean) {
+      if (!output || next === deafened) return;
+      deafened = next;
+      output.setMuted(deafened);
+      report();
     },
     receiveState(from: PeerId, enabled: boolean, peerMuted: boolean) {
       talking.set(from, enabled && !peerMuted);

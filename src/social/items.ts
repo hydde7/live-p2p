@@ -1,9 +1,9 @@
 import {
-  REACTIONS, ROOM_LIMITS, asCommonMs, type ChatItem, type ReactionItem, type ReactionKind, type SystemItem,
+  REACTION_LIMITS, ROOM_LIMITS, asCommonMs, type ChatItem, type ReactionItem, type ReactionKind, type SystemItem,
 } from '../contracts';
 import { numberIn, peerId, record, uint } from '../host/validation';
 
-export const SOCIAL_HISTORY = { transcript: 200, reactions: 128 } as const;
+export const SOCIAL_HISTORY = { transcript: 200, reactions: 256 } as const;
 
 export type SocialItem = ChatItem | ReactionItem | SystemItem;
 
@@ -28,8 +28,24 @@ export function compareSocialItems(a: SocialItem, b: SocialItem): number {
   return compareText(socialItemId(a), socialItemId(b));
 }
 
+const EMOJI_PART = /\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:[\u{E0020}-\u{E007E}]+\u{E007F})?/u.source;
+const EMOJI_FLAG_OR_KEYCAP = /\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3/u.source;
+const EMOJI = new RegExp(`^(?:${EMOJI_FLAG_OR_KEYCAP}|${EMOJI_PART}(?:\\u200D${EMOJI_PART})*)$`, 'u');
+
 export function isReactionKind(value: unknown): value is ReactionKind {
-  return REACTIONS.some((kind) => kind === value);
+  return typeof value === 'string' && value.length > 0 && value.length <= REACTION_LIMITS.maxLength && EMOJI.test(value);
+}
+
+export function createRateLimit(perSecond: number, burst: number): (now: number) => boolean {
+  let tokens = burst;
+  let last: number | null = null;
+  return (now) => {
+    if (last !== null) tokens = Math.min(burst, tokens + Math.max(0, now - last) * perSecond / 1000);
+    last = now;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
+  };
 }
 
 function isNick(value: unknown): value is string {
