@@ -215,7 +215,7 @@ export class Distribution {
     for (const track of this.tracks.values()) {
       this.sendInit(peer, track.init);
       for (const fragment of track.window.values()) {
-        if (fragment.announcedAt !== null && this.remaining(fragment) > 0 && this.hooks.canOriginate(fragment.captureTs)) {
+        if (fragment.announcedAt !== null && this.usable(fragment) && this.hooks.canOriginate(fragment.captureTs)) {
           this.announce(peer, track, fragment);
         }
       }
@@ -417,7 +417,7 @@ export class Distribution {
       if (window.size > 2 && oldest !== undefined) window.delete(oldest);
       this.deferred.set(header.quality, window);
     } else if (entry.captureTs === header.captureTs && entry.count === header.chunkCount &&
-      (!entry.fragmentBytes || entry.fragmentBytes === header.fragmentBytes) && this.remaining(entry) > 0) {
+      (!entry.fragmentBytes || entry.fragmentBytes === header.fragmentBytes) && this.usable(entry)) {
       if (active) active.heardAt = now;
       if (joining) {
         joining.firstSeen ??= header.seq;
@@ -448,7 +448,7 @@ export class Distribution {
   }
 
   private receiveChunk(track: Track, entry: Fragment, index: number, length: number, bytes: ImmutableBytes, repaired: boolean): void {
-    if (entry.chunks[index] || (entry.fragmentBytes && length !== entry.fragmentBytes) || this.remaining(entry) <= 0) return;
+    if (entry.chunks[index] || (entry.fragmentBytes && length !== entry.fragmentBytes) || !this.usable(entry)) return;
     entry.chunks[index] = bytes;
     entry.fragmentBytes = length;
     entry.received++;
@@ -471,7 +471,7 @@ export class Distribution {
   private deliver(track: Track, entry: Fragment): void {
     const remaining = this.remaining(entry);
     if (this.pendingLoans >= REASSEMBLY_POOL_SIZE || entry.delivered || entry.received !== entry.count ||
-      remaining <= 0) return;
+      !this.usable(entry)) return;
     const q = track.init.quality;
     const preferred = this.preferred();
     if (q === this.displayed && entry.seq < this.shownFrom) return;
@@ -479,7 +479,7 @@ export class Distribution {
     if (q !== preferred && (this.holder === this.self || this.assignment(preferred)) && entry.seq > this.shownSeq) {
       const target = this.tracks.get(preferred);
       const alternate = target?.window.get(entry.seq);
-      if (target && alternate && alternate.received === alternate.count && this.remaining(alternate) > 0) {
+      if (target && alternate && alternate.received === alternate.count && this.usable(alternate)) {
         this.deliver(target, alternate);
         return;
       }
@@ -531,6 +531,10 @@ export class Distribution {
     return this.delay() - MEDIA.expectedEmitDelayMs - MEDIA.appendMarginMs - (now - (fragment.announcedAt ?? now));
   }
 
+  private usable(fragment: Fragment): boolean {
+    return this.remaining(fragment) > -MEDIA.lateFragmentMs;
+  }
+
   private assignment(q: Quality, peer = this.self, tree = this.tree): TreeAssignment | undefined {
     return tree?.trees[q]?.find(edge => edge.peer === peer);
   }
@@ -579,12 +583,12 @@ export class Distribution {
     sub.confirmed = true;
     for (const fragment of track.window.values()) {
       if (fragment.seq < sub.start || fragment.seq > sub.end || !this.canSend(fragment)) continue;
-      for (const chunk of fragment.chunks) if (chunk) this.send(peer, chunk);
+      for (const chunk of fragment.chunks) if (chunk) this.send(peer, chunk, fragment);
     }
   }
 
   private canSend(fragment: Fragment): boolean {
-    return this.remaining(fragment) > 0 && (this.holder !== this.self || this.hooks.canOriginate(fragment.captureTs));
+    return this.usable(fragment) && (this.holder !== this.self || this.hooks.canOriginate(fragment.captureTs));
   }
 
   private forward(track: Track, fragment: Fragment, bytes: ImmutableBytes): void {
@@ -596,7 +600,7 @@ export class Distribution {
       for (const sub of subs) {
         if (!sub.confirmed || sub.start > fragment.seq || sub.end < fragment.seq || !this.canServe(track, sub.version)) continue;
         if (!attempted) {
-          sent = this.send(peer, bytes);
+          sent = this.send(peer, bytes, fragment);
           attempted = true;
         }
         if (sent) sub.lastSent = this.timers.now();
@@ -604,8 +608,10 @@ export class Distribution {
     }
   }
 
-  private send(peer: PeerId, bytes: ImmutableBytes): boolean {
-    const result = this.transport.sendMedia(peer, bytes);
+  private send(peer: PeerId, bytes: ImmutableBytes, fragment: Fragment): boolean {
+    // A chunk still queued when its fragment can no longer play only delays the next one.
+    const deadline = (this.timers.now() + this.remaining(fragment) + MEDIA.lateFragmentMs) as LocalMs;
+    const result = this.transport.sendMedia(peer, bytes, deadline);
     if (result === 'sent') this.uploadedBytes += bytes.byteLength;
     if (result === 'dropped') this.dropped++;
     return result === 'sent' || result === 'queued' || result === 'dropped';
@@ -685,7 +691,7 @@ export class Distribution {
     const emergency = !!lost || !upstream;
     let joining = track.joining;
     if (joining?.peer !== peer || joining.version !== this.tree.version || (emergency && !joining.emergency)) {
-      const unresolved = [...track.window.values()].filter(fragment => this.remaining(fragment) > 0 &&
+      const unresolved = [...track.window.values()].filter(fragment => this.usable(fragment) &&
         fragment.received < fragment.count).sort((a, b) => a.seq - b.seq)[0]?.seq;
       joining = {
         peer, version: this.tree.version, fromSeq: emergency ? unresolved ?? Math.max(0, track.tip) : track.tip + 1,
@@ -760,11 +766,11 @@ export class Distribution {
     const eligible = entry && this.canSend(entry);
     for (const index of request.chunks) {
       const chunk = eligible ? entry.chunks[index] : undefined;
-      if (chunk) {
+      if (chunk && entry) {
         const response = chunk.slice();
         const flag = MEDIA_HEADER_LAYOUT.flags.offset;
         response[flag] = (response[flag] ?? 0) | MEDIA_FLAG_REPAIR;
-        if (!this.send(from, response)) missing.push(index);
+        if (!this.send(from, response, entry)) missing.push(index);
       } else missing.push(index);
     }
     if (missing.length) this.transport.sendControl(from, { ...request, t: 'repair-nack', chunks: missing });
@@ -774,7 +780,7 @@ export class Distribution {
     const now = this.timers.now();
     const remaining = this.remaining(entry);
     const depth = this.assignment(track.init.quality)?.depth;
-    if (entry.announcedAt === null || depth === undefined || remaining <= 0) return;
+    if (entry.announcedAt === null || depth === undefined || !this.usable(entry)) return;
     // Give push its expected lead. In a broken branch, pull can start immediately.
     if (!parentLate && remaining > 2 * timing.repairRequestTimeoutMs &&
       now - entry.announcedAt < depth * timing.parentTickMs) return;
@@ -840,7 +846,7 @@ export class Distribution {
       const entries = [...track.window.values()].sort((a, b) => a.captureTs - b.captureTs);
       for (const fragment of entries) {
         if (fragment.received === fragment.count) this.deliver(track, fragment);
-        else if (this.remaining(fragment) > 0) this.repair(track, fragment, parentLate);
+        else if (this.usable(fragment)) this.repair(track, fragment, parentLate);
         else if (!fragment.missed) {
           fragment.missed = true;
           this.missed++;
