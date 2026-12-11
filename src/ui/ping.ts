@@ -1,3 +1,5 @@
+import { VPN_RTT } from '../contracts';
+
 export type PingTone = 'ok' | 'warn' | 'bad' | 'off';
 
 export interface PingBand {
@@ -16,7 +18,7 @@ export function pingBand(rttMs: number | null): PingBand {
 }
 
 /** RTT above the 3-bar band: the room panel points to the Relay/TCP help (`vpn-rtt-high`). */
-export const isHighVpnRtt = (rttMs: number | null): boolean => rttMs !== null && rttMs > 150;
+export const isHighVpnRtt = (rttMs: number | null): boolean => rttMs !== null && rttMs > VPN_RTT.highMs;
 
 export function pingLabel(rttMs: number | null): string {
   const band = pingBand(rttMs);

@@ -1,11 +1,11 @@
 import {
-  MEDIA, PROTOCOL_VERSION, QUALITIES, SESSION_TIMING, formatInviteLink,
+  MEDIA, PROTOCOL_VERSION, QUALITIES, SESSION_TIMING, VPN_RTT, formatInviteLink,
   type AnnounceSession, type AuthorityView, type BannerEvent, type CaptureHandle, type CapturePort,
   type CommonMs, type ControlMessage, type DiagnosticCode, type DiagnosticEntry, type EncoderPort,
   type HandoffResult, type Invite, type LobbyAnnouncement, type LobbyNetwork, type LocalMs, type MemberView,
   type PeerCapabilities, type PeerId, type Quality, type QualityPreference, type ReactionKind, type ResignReason,
   type TakeHostResult, type VoiceState,
-  type RoomEvents, type RoomHandle, type RoomSettings, type RoomSnapshot, type SessionPhase, type SocialModule, type SocialPort, type StreamInit,
+  type RoomEvents, type RoomHandle, type RoomSettings, type RoomSnapshot, type SessionPhase, type ShareOptions, type SocialModule, type SocialPort, type StreamInit,
   type StreamStatus, type TopologyEvents, type TransportJoinParams, type TransportPeerInfo, type TransportPort, type TreeVersion, type Unsubscribe,
 } from '../contracts';
 import { createPlayer } from '../media/player';
@@ -35,12 +35,15 @@ interface EncoderRun {
   encoder: EncoderPort | null;
   streamId: number | null;
   publishedInit: boolean;
+  /** Inits produced while the lease was suspended. They are dropped with the run if it never returns. */
+  readonly heldInits: StreamInit[];
 }
 
 type CaptureRequest = RoomEvents['capture-request'];
 type Subject = NonNullable<BannerEvent['next']>;
 
 const ready = (peer: TransportPeerInfo): boolean => peer.ready !== false && peer.route.status === 'verified';
+const SUSPEND_GRACE_MS = 5000;
 
 export class RoomSession implements RoomHandle {
   private readonly events = createEmitter<RoomEvents>();
@@ -76,6 +79,7 @@ export class RoomSession implements RoomHandle {
   private microphone: MediaStreamTrack | null;
   private encoderRun: EncoderRun | null = null;
   private encoderStopped = Promise.resolve();
+  private suspendTimer: number | null = null;
   private streamId = 0;
   private stream: { epoch: number; id: number; receivedFragment: boolean } | null = null;
   private readonly inits = new Map<Quality, StreamInit>();
@@ -156,6 +160,7 @@ export class RoomSession implements RoomHandle {
       }),
       transport.on('peer-leave', ({ id }) => {
         topology.handlePeerLeave(id);
+        this.clearDiagnostics(['vpn-rtt-high'], id);
         if (this.authority?.holder === id) this.capacity.reset();
         this.publish();
       }),
@@ -194,8 +199,11 @@ export class RoomSession implements RoomHandle {
         }
       }),
       topology.on('step-down', () => this.stopEncoder()),
-      topology.on('suspend-transmission', () => this.stopEncoder()),
+      topology.on('suspend-transmission', () => this.holdEncoder()),
       topology.on('resume-transmission', ({ epoch }) => {
+        this.clearSuspendTimer();
+        const run = this.encoderRun;
+        if (run) for (const init of run.heldInits.splice(0)) this.publishInit(run, init);
         const cut = this.lastHandoff;
         this.startEncoder(epoch, this.streamId === 0 && cut?.epoch === epoch ? cut.cutTs : null);
       }),
@@ -462,6 +470,7 @@ export class RoomSession implements RoomHandle {
     const network = this.transport.metrics?.();
     const peers = network?.peers ?? this.transport.peers();
     const rttMs = Object.fromEntries(peers.flatMap(peer => ready(peer) && peer.rttMs !== null ? [[peer.id, peer.rttMs]] : []));
+    this.watchRtt(peers);
     this.topology.setLocalMetrics({
       uploadBps: this.capacity.tick(this.authority, now), downloadBps: null,
       ...(network ? { sentBps: network.uploadBps, receivedBps: network.downloadBps } : {}),
@@ -473,6 +482,17 @@ export class RoomSession implements RoomHandle {
       this.captureRequest = null;
     }
     this.publish();
+  }
+
+  private watchRtt(peers: readonly TransportPeerInfo[]): void {
+    const stale = new Set(this.diagnostics.flatMap(entry => entry.code === 'vpn-rtt-high' && entry.peer ? [entry.peer] : []));
+    for (const peer of peers) {
+      if (!ready(peer) || peer.route.route !== 'radmin') continue;
+      const rtt = peer.rttMs;
+      if (rtt === null || (rtt >= VPN_RTT.clearMs && rtt <= VPN_RTT.highMs)) stale.delete(peer.id);
+      else if (rtt > VPN_RTT.highMs && !stale.delete(peer.id)) this.diagnose('vpn-rtt-high', peer.id, `${Math.round(rtt)} ms`);
+    }
+    for (const peer of stale) this.clearDiagnostics(['vpn-rtt-high'], peer);
   }
 
   private announcementForHolder(): LobbyAnnouncement | null {
@@ -552,7 +572,7 @@ export class RoomSession implements RoomHandle {
     this.publish();
   }
 
-  private requestCapture(reserve: boolean): Promise<void> {
+  private requestCapture(reserve: boolean, options?: ShareOptions): Promise<void> {
     if (!this.inputs.caps.canHost) return Promise.reject('unsupported');
     const request = this.currentOffer();
     const before = this.topology.authority();
@@ -561,7 +581,7 @@ export class RoomSession implements RoomHandle {
     if (this.phase !== 'in-room' || this.captureInFlight || this.capture || (!reserve && !request && !elected) ||
         (reserve && before.holder === self)) return Promise.reject('cancelled');
     // No await or module download between this method and the picker.
-    const pending = this.inputs.capturePort.requestCapture();
+    const pending = this.inputs.capturePort.requestCapture(options);
     const attempt = ++this.captureAttempt;
     this.captureInFlight = true;
     this.publish();
@@ -589,22 +609,24 @@ export class RoomSession implements RoomHandle {
     });
   }
 
-  private isHoldingLease(epoch?: number): boolean {
+  private isHoldingLease(epoch?: number, orSuspended = false): boolean {
     const view = this.topology.authority();
     return view.holder === this.transport.selfId && (epoch === undefined || epoch === view.epoch) &&
-      (view.state === 'holder' || view.state === 'holder-handing-off' || view.state === 'holder-awaiting-capture');
+      (view.state === 'holder' || view.state === 'holder-handing-off' || view.state === 'holder-awaiting-capture' ||
+        (orSuspended && view.state === 'holder-suspended'));
   }
 
   private startEncoder(epoch: number, startAt: CommonMs | null): void {
     const capture = this.capture;
     if (capture?.state !== 'live' || this.encoderRun || this.lifetime.signal.aborted || !this.isHoldingLease(epoch)) return;
-    const run: EncoderRun = { epoch, capture, startAt, encoder: null, streamId: null, subscriptions: [], publishedInit: false };
+    const run: EncoderRun = { epoch, capture, startAt, encoder: null, streamId: null, subscriptions: [], publishedInit: false, heldInits: [] };
     this.encoderRun = run;
     void this.runEncoder(run);
   }
 
   private async runEncoder(run: EncoderRun): Promise<void> {
-    const active = (): boolean => this.encoderRun === run && !this.lifetime.signal.aborted && this.isHoldingLease(run.epoch);
+    // A suspended holder keeps encoding: the topology publishes nothing until the lease returns.
+    const active = (): boolean => this.encoderRun === run && !this.lifetime.signal.aborted && this.isHoldingLease(run.epoch, true);
     try {
       await this.encoderStopped;
       const { createEncoder } = await import('../media/host');
@@ -615,8 +637,8 @@ export class RoomSession implements RoomHandle {
       run.subscriptions.push(
         encoder.on('init', init => {
           if (!active()) return;
-          run.publishedInit = true;
-          this.topology.publishStreamInit(init);
+          if (this.isHoldingLease(run.epoch)) this.publishInit(run, init);
+          else run.heldInits.push(init);
         }),
         encoder.on('fragment', fragment => { if (active()) this.topology.publishFragment(fragment); }),
         encoder.on('error', ({ code, message }) => {
@@ -647,7 +669,27 @@ export class RoomSession implements RoomHandle {
     }
   }
 
+  private publishInit(run: EncoderRun, init: StreamInit): void {
+    run.publishedInit = true;
+    this.topology.publishStreamInit(init);
+  }
+
+  private clearSuspendTimer(): void {
+    if (this.suspendTimer !== null) timers.clearTimeout(this.suspendTimer);
+    this.suspendTimer = null;
+  }
+
+  /** A lease that lapses for a moment must not restart the stream. */
+  private holdEncoder(): void {
+    if (!this.encoderRun || this.suspendTimer !== null) return;
+    this.suspendTimer = timers.setTimeout(() => {
+      this.suspendTimer = null;
+      this.stopEncoder();
+    }, SUSPEND_GRACE_MS);
+  }
+
   private stopEncoder(): void {
+    this.clearSuspendTimer();
     const run = this.encoderRun;
     this.encoderRun = null;
     if (!run) return;
@@ -711,7 +753,8 @@ export class RoomSession implements RoomHandle {
           : this.reserveIntent && !holding ? 'ready' : 'off',
         captureLive: capture !== null,
         ...(captureSettings ? { captureHasAudio: captureSettings.hasAudio,
-          captureSystemAudio: captureSettings.hasAudio && captureSettings.systemAudio === true } : {}) },
+          captureSystemAudio: captureSettings.hasAudio && captureSettings.systemAudio === true,
+          captureWindowAudio: captureSettings.hasAudio && captureSettings.windowAudio === true } : {}) },
       authority: this.authority, members: this.members(),
       playback: { status: this.streamStatus(), health: this.player.health, quality: this.quality, preference: this.preference,
         qualities: settings?.qualities ?? QUALITIES,
@@ -762,7 +805,7 @@ export class RoomSession implements RoomHandle {
     this.player.attach(video);
   }
 
-  shareTab(): Promise<void> { return this.requestCapture(false); }
+  shareTab(options?: ShareOptions): Promise<void> { return this.requestCapture(false, options); }
   private setReserveIntent(on: boolean): void {
     if (this.reserveIntent === on) return;
     this.reserveIntent = on;
@@ -775,8 +818,8 @@ export class RoomSession implements RoomHandle {
     this.setReserveIntent(true);
     return Promise.resolve();
   }
-  armReserve(): Promise<void> {
-    return this.requestCapture(true).then(() => {
+  armReserve(options?: ShareOptions): Promise<void> {
+    return this.requestCapture(true, options).then(() => {
       if (this.authority?.holder !== this.transport.selfId) this.setReserveIntent(true);
     });
   }

@@ -33,7 +33,6 @@ const ACTION_FRAME_BYTES = 16 * 1024;
 const ACTION_BULK_FRAME_BYTES = 64 * 1024;
 const RELAY_OUTAGE_MS: DurationMs = 8000;
 const RELAY_CHECK_MS: DurationMs = 2000;
-const RADMIN_HIGH_RTT_MS = 150;
 const PROOF_LEASE_MS = SESSION_TIMING.routeVerifyTimeoutMs;
 const DIAGNOSTIC_REPEAT_MS: DurationMs = 5000;
 const MAX_LATE_CANDIDATE_MESSAGES = 8;
@@ -146,7 +145,6 @@ interface PeerRecord {
   challenge: { readonly id: string; readonly issuedAt: number } | null;
   proofExpiresAt: number;
   proofLeaseTimer: number | null;
-  highRtt: boolean;
   lastProof: string;
   readyPending: boolean;
   sends: Map<AbortController, { readonly timer: number; readonly bytes: number; readonly signaling: boolean }>;
@@ -544,7 +542,6 @@ export function createPeerRoom(options: PeerRoomOptions): PeerRoom {
       challenge: null,
       proofExpiresAt: 0,
       proofLeaseTimer: null,
-      highRtt: false,
       lastProof: '',
       readyPending: false,
       sends: new Map(),
@@ -711,10 +708,6 @@ export function createPeerRoom(options: PeerRoomOptions): PeerRoom {
     checkRelays();
     for (const record of peers.values()) {
       updateAuthorization(record);
-      const rtt = record.guard?.rttMs ?? null;
-      const highRtt = record.authorized && record.verdict.route === 'radmin' && rtt !== null && rtt > RADMIN_HIGH_RTT_MS;
-      if (highRtt && !record.highRtt) diagnose('vpn-rtt-high', record.id, `${Math.round(rtt)} ms`);
-      record.highRtt = highRtt;
       if (record.verdict.status !== 'verified' && record.verifyTimer === null) continue;
       sendProof(record, true);
       if (!record.authorized) sendLateCandidates(record);
