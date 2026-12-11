@@ -34,6 +34,7 @@ const statNumber = (stat: StatRecord | undefined, key: string): number | null =>
 };
 
 const STATS_PROOF_MS = 3000;
+const RTT_WINDOW = 5;
 
 const matchesCandidate = (candidate: CandidateView, stat: StatRecord): boolean =>
   normalizeAddress(statText(stat, 'address') ?? statText(stat, 'ip')) === candidate.address &&
@@ -183,6 +184,8 @@ export function createRouteGuard(pc: RTCPeerConnection, options: RouteGuardOptio
   let lastPairCounter: number | null = null;
   let minPairCounter = 1;
   let rttMs: number | null = null;
+  let rttResponses: number | null = null;
+  const rttSamples: number[] = [];
   let stopped = false;
   let pollTimer: number | null = null;
   let polling = false;
@@ -211,6 +214,25 @@ export function createRouteGuard(pc: RTCPeerConnection, options: RouteGuardOptio
     };
   };
 
+  const clearRtt = (): void => {
+    rttSamples.length = 0;
+    rttResponses = null;
+    rttMs = null;
+  };
+
+  // One STUN round trip spikes whenever a media burst fills the path. The median follows the path itself.
+  const sampleRtt = (pair: StatRecord | undefined): void => {
+    const current = statNumber(pair, 'currentRoundTripTime');
+    if (current === null || current < 0) return;
+    const responses = statNumber(pair, 'responsesReceived');
+    if (responses !== null && responses === rttResponses && rttSamples.length > 0) return;
+    rttResponses = responses;
+    rttSamples.push(current * 1000);
+    if (rttSamples.length > RTT_WINDOW) rttSamples.shift();
+    const sorted = [...rttSamples].sort((a, b) => a - b);
+    rttMs = sorted[(sorted.length - 1) >> 1] ?? null;
+  };
+
   const clearStatsProof = (): void => {
     if (proofTimer !== null) timers.clearTimeout(proofTimer);
     proofTimer = null;
@@ -230,7 +252,7 @@ export function createRouteGuard(pc: RTCPeerConnection, options: RouteGuardOptio
     if (newPair) {
       clearStatsProof();
       epoch += 1;
-      rttMs = null;
+      clearRtt();
       observedAt = timers.now();
       if (lastPair && pair?.transport === lastPair.transport && lastPairCounter !== null) {
         minPairCounter = lastPairCounter + 1;
@@ -249,7 +271,7 @@ export function createRouteGuard(pc: RTCPeerConnection, options: RouteGuardOptio
   const closeGate = (reason: string): void => {
     epoch += 1;
     observedAt = timers.now();
-    rttMs = null;
+    clearRtt();
     publish({ ...verdict, status: 'pending', route: null, reason }, lastPair, reason);
   };
 
@@ -317,8 +339,8 @@ export function createRouteGuard(pc: RTCPeerConnection, options: RouteGuardOptio
     const counter = statNumber(stats?.transport, 'selectedCandidatePairChanges');
     const proof = obscured && stats ? provedRemote(pc, pair, stats, observedAt, Math.max(minPairCounter, lastPairCounter ?? 0), timers.now(), allowLan) : null;
     if (counter !== null && (evaluation.status === 'verified' || proof !== null)) lastPairCounter = Math.max(lastPairCounter ?? 0, counter);
-    const rtt = statNumber(stats?.pair, 'currentRoundTripTime');
-    rttMs = rtt === null || rtt < 0 || (obscured && !proof) ? null : rtt * 1000;
+    if (obscured && !proof) clearRtt();
+    else sampleRtt(stats?.pair);
     if (obscured && statsProof && !proof && (!stats || (statNumber(stats.transport, 'timestamp') ?? 0) > statsProof.timestamp)) {
       clearStatsProof();
       publish({ ...evaluation, localAddress: pair.local.address, remoteAddress: pair.remote.address }, pair, trigger, true);
@@ -341,7 +363,7 @@ export function createRouteGuard(pc: RTCPeerConnection, options: RouteGuardOptio
     clearStatsProof();
     epoch += 1;
     observedAt = timers.now();
-    rttMs = null;
+    clearRtt();
     void check('selectedcandidatepairchange');
   };
 
