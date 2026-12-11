@@ -241,7 +241,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         'Clique em «Compartilhar aba ou janela».',
         'Escolha a aba ou a janela do jogo.',
         'Se for uma aba, marque «Compartilhar áudio da aba».',
-        'Se for uma janela, marque «Compartilhar também o áudio do sistema».',
+        'Se for uma janela, marque o áudio que o seletor oferecer.',
       ] },
       { kind: 'list', items: [
         'No Firefox, escolha uma janela e não a tela inteira. O som não vai junto.',
@@ -259,9 +259,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     blocks: [
       { kind: 'list', items: [
         'Em abas, marque «Compartilhar áudio da aba».',
-        'Em janelas, marque «Compartilhar também o áudio do sistema». Vai todo o som do PC, não só o da janela.',
-        'Se essa opção não aparecer, atualize o Chrome. Sem ela, a janela vai sem som.',
-        'Com o som do sistema, o player da sala fica mudo no seu PC para o som não dobrar.',
+        'Em janelas, a sala pede só o som da janela, para o Discord e outros programas não vazarem. Depende do navegador: precisa de um Chrome recente.',
+        'Se o seletor não oferecer áudio para a janela, desmarque «Enviar só o som da janela» e compartilhe de novo. Aí vai todo o som do PC.',
+        'Com o som de uma janela, o player da sala fica mudo no seu PC para o som não dobrar.',
         'No Firefox, o som nunca vai junto. Para transmitir com som, use o Chrome ou o Opera GX.',
         'No Opera GX, confira o GX Control.',
       ] },
