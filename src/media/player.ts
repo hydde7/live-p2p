@@ -255,7 +255,7 @@ export function createPlayer(depsOrElement: PlayerDeps | HTMLVideoElement, attac
   const targetNow = (): number | null => (anchor === null ? null : (nowCommon() - anchor - playoutDelayMs) / 1000);
 
   const fragmentEndTs = (stream: KnownStream, captureTs: number): number => captureTs + stream.init.fragmentDurationMs;
-  const expired = (meta: FragmentMeta): boolean => clock.ready && nowCommon() > meta.captureTs + playoutDelayMs;
+  const expired = (meta: FragmentMeta): boolean => clock.ready && nowCommon() > meta.captureTs + playoutDelayMs + MEDIA.lateFragmentMs;
 
   const cutCoversNewest = (): boolean =>
     cut !== null && newest !== null && cut.next.epoch === newest.epoch && cut.next.streamId === newest.streamId;
@@ -557,7 +557,6 @@ export function createPlayer(depsOrElement: PlayerDeps | HTMLVideoElement, attac
       timers.now(),
       {
         quality: job.meta.key.quality,
-        bytes: job.meta.fragmentBytes,
         transferMs: arrivalCommon - fragmentEndTs(stream, job.meta.captureTs),
         slackMs: job.meta.captureTs + playoutDelayMs - arrivalCommon,
         repaired: job.meta.repaired,

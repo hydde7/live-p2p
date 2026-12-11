@@ -512,17 +512,6 @@
   overscroll-behavior: contain;
 }
 
-.emote-any {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-}
-
-.emote-input {
-  min-width: 0;
-  font-size: 20px;
-}
-
 .voice-dock {
   display: flex;
   flex-wrap: wrap;
@@ -585,7 +574,8 @@
   display: none;
 }
 
-.check--takeover {
+.check--takeover,
+.check--window-audio {
   font-size: 13px;
   color: var(--color-muted);
 }

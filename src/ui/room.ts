@@ -14,6 +14,7 @@ import {
   type RoomSnapshot,
   type TakeHostResult,
   type Unsubscribe,
+  type WindowAudio,
 } from '../contracts';
 import { isReactionKind } from '../social/items';
 import { confirmModal } from './dialog';
@@ -25,7 +26,7 @@ import { brand, icon } from './icons';
 import { PAGE_TITLE, ROOM_TEXT, roomPageTitle } from './room-text';
 import { copyButton, createChatPanel, createDiagnosticsPanel, createPeoplePanel, describePlayback } from './room-side';
 import { bannerText, blockingAlerts, deriveStatus, hasDiagnostic, normalizeCaptureError, type StatusView } from './status';
-import { loadEmotes, loadVolume, saveEmotes, saveVolume } from './storage';
+import { loadEmotes, loadVolume, loadWindowAudio, saveEmotes, saveVolume, saveWindowAudio } from './storage';
 import { DIAGNOSTIC_TEXT, HELP_LINK_LABEL, helpAnchorOf } from './text';
 
 type AskReason = 'founded' | 'elected' | 'handoff-offer' | 'capture-ended';
@@ -80,8 +81,8 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
   let takeCooldownUntil = 0;
   let knownHolder: string | null | undefined;
   let allowPendingUntil = 0;
-  /** The host shares a window with the system's audio: the room's player would play that sound a second time. */
-  let sharingSystemAudio = false;
+  /** The host shares a window with sound: the room's player would play that sound a second time. */
+  let sharingLocalAudio = false;
   let mutedBeforeShare: boolean | null = null;
 
   const later = (fn: () => void, ms: number): number => {
@@ -157,7 +158,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
 
   const reactionCount = h('span', { class: 'reaction-count mono' });
   const emoteBar = h('div', { class: 'emote-bar', role: 'group', 'aria-label': ROOM_TEXT.reactions.group, title: ROOM_TEXT.reactions.hint });
-  let quickEmotes = [...new Set([...loadEmotes().filter(isReactionKind), ...REACTIONS])].slice(0, QUICK_EMOTES);
+  let quickEmotes = [...new Set([...loadEmotes().filter((emoji) => EMOTE_CHOICES.includes(emoji)), ...REACTIONS])].slice(0, QUICK_EMOTES);
   let repeatTimer = 0;
   const stopRepeat = (): void => {
     // The same handle is first a timeout (the hold) and then an interval (the repetition).
@@ -194,29 +195,10 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
   };
 
   const emotePanelId = nextId('emote-panel');
-  const emoteHintId = nextId('emote-hint');
-  const emoteInput = h('input', { type: 'text', class: 'emote-input', maxlength: REACTION_LIMITS.maxLength, autocomplete: 'off', placeholder: '🤮', 'aria-label': ROOM_TEXT.reactions.any, 'aria-describedby': emoteHintId });
-  const emoteError = h('p', { class: 'field-error', role: 'alert' });
-  const emoteForm = h('form', { class: 'emote-any' }, emoteInput, h('button', { type: 'submit', class: 'button button--small', text: ROOM_TEXT.reactions.anySend }));
-  emoteForm.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const emoji = emoteInput.value.trim();
-    if (!isReactionKind(emoji)) {
-      emoteError.textContent = ROOM_TEXT.reactions.invalid;
-      return;
-    }
-    emoteError.textContent = '';
-    rememberEmote(emoji);
-    // The field keeps the emoji: Enter again sends it again.
-    room.sendReaction(emoji);
-  });
   const emotePanel = h(
     'div',
     { class: 'emote-panel', id: emotePanelId, role: 'group', 'aria-label': ROOM_TEXT.reactions.panel, hidden: true },
     h('div', { class: 'emote-grid' }, ...EMOTE_CHOICES.map((emoji) => emoteButton(emoji, true))),
-    emoteForm,
-    h('p', { class: 'field-hint', id: emoteHintId, text: ROOM_TEXT.reactions.anyHint }),
-    emoteError,
   );
   const emoteMore = h('button', { type: 'button', class: 'icon-button emote-more', 'aria-label': ROOM_TEXT.reactions.more, title: ROOM_TEXT.reactions.more, 'aria-expanded': 'false', 'aria-controls': emotePanelId }, icon('smile', 22));
   const setEmotePanel = (open: boolean): void => {
@@ -248,6 +230,16 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
   const voiceStatus = h('p', { class: 'voice-status' }, voiceTitle, voiceDetail);
   const voiceDock = h('div', { class: 'voice-dock', role: 'group', 'aria-label': ROOM_TEXT.voice.group }, micButton, deafenButton, voiceStatus);
   const voiceMessage = h('p', { class: 'control-message', role: 'status' });
+
+  let windowAudio: WindowAudio = loadWindowAudio();
+  const windowAudioId = nextId('window-audio');
+  const windowAudioToggle = h('input', { type: 'checkbox', id: windowAudioId });
+  windowAudioToggle.checked = windowAudio === 'window';
+  windowAudioToggle.addEventListener('change', () => {
+    windowAudio = windowAudioToggle.checked ? 'window' : 'system';
+    saveWindowAudio(windowAudio);
+  });
+  const windowAudioLabel = h('label', { class: 'check check--window-audio', for: windowAudioId, title: ROOM_TEXT.capture.windowAudioHint }, windowAudioToggle, h('span', { text: ROOM_TEXT.capture.windowAudioOnly }));
 
   const reserveButton = h('button', { type: 'button', class: 'button', title: ROOM_TEXT.reserve.hint, onclick: () => onReserve() });
   const armButton = h('button', { type: 'button', class: 'button button--ghost button--small', hidden: true, text: ROOM_TEXT.reserve.arm, onclick: () => onArm() });
@@ -383,7 +375,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
 
   async function startPlayback(fromClick: boolean): Promise<void> {
     try {
-      if (fromClick) video.muted = sharingSystemAudio;
+      if (fromClick) video.muted = sharingLocalAudio;
       await video.play();
       playButton.hidden = true;
     } catch {
@@ -511,7 +503,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
     // getDisplayMedia needs the click's transient activation, so shareTab() is called before anything else.
     let promise: Promise<void>;
     try {
-      promise = room.shareTab();
+      promise = room.shareTab({ windowAudio });
     } catch (error) {
       promise = Promise.reject(error);
     }
@@ -552,7 +544,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
     // Same rule as onShare: the capture prompt must open inside the click.
     let promise: Promise<void>;
     try {
-      promise = room.armReserve();
+      promise = room.armReserve({ windowAudio });
     } catch (error) {
       promise = Promise.reject(error);
     }
@@ -723,8 +715,10 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
       : ask.reason === 'capture-ended' ? C.endedTitle : C.title;
     const body = ask.reason === 'handoff-offer' ? C.offerBody : ask.reason === 'capture-ended' ? C.endedBody : C.body;
     const error = captureError ? C.errors[captureError] : null;
+    const sharesAudio = !canAccept && snapshot.self.capabilities.browser !== 'firefox';
     return [
-      h('div', { class: 'action-main' }, h('h2', { class: 'action-title', text: title }), h('p', { class: 'action-body', text: body })),
+      h('div', { class: 'action-main' }, h('h2', { class: 'action-title', text: title }), h('p', { class: 'action-body', text: body }),
+        sharesAudio ? windowAudioLabel : null),
       h(
         'div',
         { class: 'action-buttons' },
@@ -863,16 +857,17 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
     stopButton.hidden = !selfIsHolder || reserve !== 'promoted';
     reserveNote.textContent = !canHost ? ROOM_TEXT.reserve.cannot
       : selfIsHolder ? (snapshot.self.captureHasAudio === false ? ROOM_TEXT.capture.silent
-        : snapshot.self.captureSystemAudio ? ROOM_TEXT.capture.systemAudio : '')
+        : snapshot.self.captureSystemAudio ? ROOM_TEXT.capture.systemAudio
+        : snapshot.self.captureWindowAudio ? ROOM_TEXT.capture.windowAudio : '')
       : reserveError ? ROOM_TEXT.capture.errors[reserveError].message
       : reserve === 'requesting' ? ROOM_TEXT.reserve.requesting
       : armed ? ROOM_TEXT.reserve.armed : isReserve ? ROOM_TEXT.reserve.ready : '';
 
     // The host already hears a shared window directly: the room's player would repeat that sound late.
-    const systemAudio = selfIsHolder && snapshot.self.captureSystemAudio === true;
-    if (systemAudio !== sharingSystemAudio) {
-      sharingSystemAudio = systemAudio;
-      if (systemAudio) {
+    const localAudio = selfIsHolder && (snapshot.self.captureSystemAudio === true || snapshot.self.captureWindowAudio === true);
+    if (localAudio !== sharingLocalAudio) {
+      sharingLocalAudio = localAudio;
+      if (localAudio) {
         mutedBeforeShare = video.muted;
         video.muted = true;
       } else if (mutedBeforeShare !== null) {
@@ -880,7 +875,7 @@ export function mountRoom(root: HTMLElement, room: RoomHandle): Unmount {
         mutedBeforeShare = null;
       }
     }
-    audioNote.textContent = sharingSystemAudio && video.muted ? ROOM_TEXT.controls.selfMuted : '';
+    audioNote.textContent = sharingLocalAudio && video.muted ? ROOM_TEXT.controls.selfMuted : '';
 
     const allowTakeover = snapshot.room?.allowTakeover ?? false;
     allowLabel.hidden = !inRoom || !selfIsHolder;
