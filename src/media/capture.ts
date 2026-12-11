@@ -1,4 +1,4 @@
-import { MEDIA, QUALITY_PROFILES, localNow, type CaptureError, type CaptureEvents, type CaptureHandle, type CapturePort, type CaptureSettings, type CaptureState, type CaptureSupport, type LocalMs } from '../contracts';
+import { MEDIA, QUALITY_PROFILES, localNow, type CaptureError, type CaptureEvents, type CaptureHandle, type CapturePort, type CaptureSettings, type CaptureState, type CaptureSupport, type LocalMs, type ShareOptions, type WindowAudio } from '../contracts';
 import { ENCODER_TUNING } from './encoder-protocol';
 import { EventHub } from './host-emitter';
 
@@ -18,7 +18,7 @@ export interface TabDisplayMediaOptions {
   readonly selfBrowserSurface?: IncludeExclude;
   readonly surfaceSwitching?: IncludeExclude;
   readonly systemAudio?: IncludeExclude;
-  readonly windowAudio?: 'exclude' | 'window' | 'system';
+  readonly windowAudio?: 'exclude' | WindowAudio;
   readonly monitorTypeSurfaces?: IncludeExclude;
   readonly controller?: CaptureControllerLike;
 }
@@ -89,7 +89,7 @@ export function browserCaptureEnvironment(): CaptureEnvironment {
   };
 }
 
-export function displayMediaOptions(controller: CaptureControllerLike | null, withAudio = true): TabDisplayMediaOptions {
+export function displayMediaOptions(controller: CaptureControllerLike | null, withAudio = true, windowAudio: WindowAudio = 'window'): TabDisplayMediaOptions {
   const { width, height, maxFps } = QUALITY_PROFILES['1080p'];
   return {
     video: { width: { max: width }, height: { max: height }, frameRate: { max: maxFps } },
@@ -104,7 +104,7 @@ export function displayMediaOptions(controller: CaptureControllerLike | null, wi
     selfBrowserSurface: 'exclude',
     surfaceSwitching: 'include',
     systemAudio: 'exclude',
-    windowAudio: 'system',
+    windowAudio,
     monitorTypeSurfaces: 'exclude',
     ...(controller ? { controller } : {}),
   };
@@ -189,6 +189,7 @@ class TabCaptureHandle implements TabCapture {
     private readonly env: CaptureEnvironment,
     readonly constraintError: string | null,
     readonly idleSuspended: boolean,
+    private readonly windowAudio: WindowAudio,
   ) {
     video.addEventListener('ended', this.onVideoEnded);
     audio?.addEventListener('ended', this.onAudioEnded);
@@ -223,13 +224,15 @@ class TabCaptureHandle implements TabCapture {
   get settings(): CaptureSettings {
     const video = this.video.getSettings();
     const hasAudio = this.audio?.readyState === 'live';
+    const outsidePage = hasAudio && this.displaySurface !== 'browser';
     return {
       width: video.width ?? 0,
       height: video.height ?? 0,
       frameRate: video.frameRate ?? 0,
       hasAudio,
       audioChannels: hasAudio ? this.audio?.getSettings().channelCount ?? MEDIA.audioChannels : 0,
-      systemAudio: hasAudio && this.displaySurface !== 'browser',
+      systemAudio: outsidePage && this.windowAudio === 'system',
+      windowAudio: outsidePage && this.windowAudio === 'window',
     };
   }
 
@@ -328,7 +331,7 @@ export async function suspendIdleSource(env: CaptureEnvironment, track: MediaStr
 
 export interface TabCapturePort extends CapturePort {
   readonly lastFailure: CaptureFailure | null;
-  requestCapture(): Promise<TabCapture>;
+  requestCapture(options?: ShareOptions): Promise<TabCapture>;
 }
 
 export interface CaptureOptions {
@@ -353,7 +356,7 @@ export function createCapture(env: CaptureEnvironment = browserCaptureEnvironmen
     for (const track of stream.getTracks()) track.stop();
   };
 
-  async function finish(request: Promise<MediaStream>, controller: CaptureControllerLike | null): Promise<TabCapture> {
+  async function finish(request: Promise<MediaStream>, controller: CaptureControllerLike | null, windowAudio: WindowAudio): Promise<TabCapture> {
     let stream: MediaStream;
     try {
       stream = await request;
@@ -397,7 +400,7 @@ export function createCapture(env: CaptureEnvironment = browserCaptureEnvironmen
       throw failWith('cancelled', 'CaptureEnded', 'the capture ended right after it started');
     }
     lastFailure = null;
-    return new TabCaptureHandle(`capture-${env.randomId()}`, video, audio?.readyState === 'live' ? audio : null, env, constraintError, idleSuspended);
+    return new TabCaptureHandle(`capture-${env.randomId()}`, video, audio?.readyState === 'live' ? audio : null, env, constraintError, idleSuspended, windowAudio);
   }
 
   return {
@@ -405,7 +408,7 @@ export function createCapture(env: CaptureEnvironment = browserCaptureEnvironmen
     get lastFailure() {
       return lastFailure;
     },
-    requestCapture(): Promise<TabCapture> {
+    requestCapture(share: ShareOptions = {}): Promise<TabCapture> {
       if (!support.canHost || !env.getDisplayMedia) {
         return Promise.reject(failWith('unsupported', 'NotSupported', 'this browser cannot share a tab or window (use Chrome, Opera GX or Firefox)'));
       }
@@ -416,15 +419,16 @@ export function createCapture(env: CaptureEnvironment = browserCaptureEnvironmen
       } catch {
         controller = null;
       }
+      const windowAudio = share.windowAudio ?? 'window';
       let request: Promise<MediaStream>;
       try {
         // Synchronous: no await before this line, so the click's transient activation is still there.
-        request = env.getDisplayMedia(displayMediaOptions(controller, env.TrackProcessor !== null));
+        request = env.getDisplayMedia(displayMediaOptions(controller, env.TrackProcessor !== null, windowAudio));
       } catch (error) {
         return Promise.reject(requestFailure(error));
       }
       pending = true;
-      return finish(request, controller).finally(() => {
+      return finish(request, controller, windowAudio).finally(() => {
         pending = false;
       });
     },

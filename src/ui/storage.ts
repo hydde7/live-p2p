@@ -1,4 +1,4 @@
-import { QUALITIES, ROOM_LIMITS, STORAGE_KEYS, type Quality } from '../contracts';
+import { QUALITIES, ROOM_LIMITS, STORAGE_KEYS, type Quality, type WindowAudio } from '../contracts';
 import { cleanLabel } from './format';
 
 const HOST_DEFAULTS_KEY = 'live-p2p.ui.host';
@@ -78,6 +78,16 @@ export function loadEmotes(): string[] {
 
 export function saveEmotes(emotes: readonly string[]): void {
   write(EMOTES_KEY, JSON.stringify(emotes.slice(0, 16)));
+}
+
+const WINDOW_AUDIO_KEY = 'live-p2p.ui.window-audio';
+
+export function loadWindowAudio(): WindowAudio {
+  return read(WINDOW_AUDIO_KEY) === 'system' ? 'system' : 'window';
+}
+
+export function saveWindowAudio(scope: WindowAudio): void {
+  write(WINDOW_AUDIO_KEY, scope);
 }
 
 export function loadVolume(): number {
