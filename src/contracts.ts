@@ -69,6 +69,8 @@ export const MEDIA = {
   minPlayoutDelayMs: 0,
   maxPlayoutDelayMs: 8000,
   appendMarginMs: 150,
+  /** A fragment that misses its start still plays its tail when it arrives within this long. */
+  lateFragmentMs: 750,
   minPlaybackRate: 0.97,
   maxPlaybackRate: 1.03,
   rateGainPerSecond: 0.5,
@@ -451,6 +453,9 @@ export interface LobbyNetwork {
 export type VpnKind = 'radmin' | 'hamachi';
 export type RouteKind = VpnKind | 'lan';
 
+/** The warning for a relayed VPN path opens above `highMs` and closes only below `clearMs`. */
+export const VPN_RTT = { highMs: 150, clearMs: 120 } as const;
+
 export const LOBBY_LIMITS = {
   maxListedHosts: 32,
   maxBrowseConnections: 32,
@@ -627,6 +632,15 @@ export interface CaptureSettings {
   readonly audioChannels: number;
   /** The audio is the whole system's output (window capture in Chromium), not only the shared surface's. */
   readonly systemAudio?: boolean;
+  /** The audio was requested from the shared window alone. The host already hears it on the PC. */
+  readonly windowAudio?: boolean;
+}
+
+/** What a shared window sends as sound: its own audio, or everything the PC plays. */
+export type WindowAudio = 'window' | 'system';
+
+export interface ShareOptions {
+  readonly windowAudio?: WindowAudio;
 }
 
 export type CaptureState = 'live' | 'ended';
@@ -653,7 +667,7 @@ export type CaptureError = 'denied' | 'cancelled' | 'no-audio' | 'unsupported' |
 export interface CapturePort {
   readonly support: CaptureSupport;
   /** Must be called synchronously inside the click handler (transient activation). */
-  requestCapture(): Promise<CaptureHandle>;
+  requestCapture(options?: ShareOptions): Promise<CaptureHandle>;
 }
 
 export interface ClockModel {
@@ -1207,6 +1221,7 @@ export interface RoomSnapshot {
     readonly captureLive: boolean;
     readonly captureHasAudio?: boolean;
     readonly captureSystemAudio?: boolean;
+    readonly captureWindowAudio?: boolean;
   };
   readonly authority: AuthorityView | null;
   readonly members: readonly MemberView[];
@@ -1241,11 +1256,11 @@ export interface RoomHandle extends Emitter<RoomEvents> {
   snapshot(): RoomSnapshot;
   attachVideo(video: HTMLVideoElement): void;
   /** Must be called inside a click. */
-  shareTab(): Promise<void>;
+  shareTab(options?: ShareOptions): Promise<void>;
   /** Joins the front of the succession. No capture is needed. */
   becomeReserve(): Promise<void>;
   /** Optional: a reserve keeps a capture ready to take over without a click. Must be called inside a click. */
-  armReserve(): Promise<void>;
+  armReserve(options?: ShareOptions): Promise<void>;
   stopReserve(): void;
   /** Asks the holder for the host when the room allows it. */
   takeHost(): Promise<TakeHostResult>;
